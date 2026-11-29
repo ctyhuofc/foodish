@@ -1,14 +1,14 @@
 {
- "date": "2026-11-28",
+ "date": "2026-11-29",
  "city": "edmonton",
  "ai_calls": 0,
  "ai_stopped": null,
  "status_counts": {
-  "ok": 702,
-  "HTTP 403": 25,
-  "robots.txt unavailable": 23,
+  "ok": 708,
+  "HTTP 403": 24,
+  "robots.txt unavailable": 24,
   "SSL error": 12,
-  "can't connect (site down or domain gone)": 96,
+  "can't connect (site down or domain gone)": 89,
   "blocked by robots.txt": 12,
   "HTTP 404": 14,
   "HTTP 307": 1,
@@ -16,21 +16,22 @@
   "too many redirects": 1,
   "HTTP 503": 1,
   "HTTP 429": 2,
+  "HTTP 520": 1,
   "HTTP 409": 1,
   "HTTP 525": 1,
   "HTTP 500": 1
  },
  "outcome_counts": {
-  "unchanged": 627,
+  "unchanged": 631,
   "extracted": 0,
   "no_deals": 3,
-  "unreachable": 177,
-  "gone": 2,
+  "unreachable": 169,
+  "gone": 4,
   "blocked": 12,
-  "deferred_budget": 72,
+  "deferred_budget": 73,
   "ai_error": 0,
   "deferred_ai_stopped": 0,
-  "deferred_ai_backoff": 0
+  "deferred_ai_backoff": 1
  },
  "sites": {
   "timhortons.com": {
@@ -99,7 +100,7 @@
    "locations": 28,
    "js_page": true,
    "status": "ok",
-   "home_chars": 1702,
+   "home_chars": 1965,
    "pages": 4,
    "deal_chars": 204,
    "outcome": "unchanged"
@@ -116,10 +117,10 @@
    "locations": 24,
    "js_page": true,
    "status": "ok",
-   "home_chars": 1005,
+   "home_chars": 302,
    "pages": 1,
-   "deal_chars": 99,
-   "outcome": "deferred_budget"
+   "deal_chars": 0,
+   "outcome": "unchanged"
   },
   "wendys.com": {
    "url": "https://www.wendys.com/en-ca",
@@ -186,11 +187,10 @@
   "pizza.dominos.ca": {
    "url": "https://pizza.dominos.ca/sherwood-park-alberta-10221",
    "locations": 15,
-   "js_page": true,
    "status": "ok",
-   "home_chars": 7155,
-   "pages": 3,
-   "deal_chars": 6358,
+   "home_chars": 9303,
+   "pages": 4,
+   "deal_chars": 6940,
    "outcome": "deferred_budget"
   },
   "quiznos.ca": {
@@ -290,10 +290,10 @@
    "locations": 9,
    "js_page": true,
    "status": "ok",
-   "home_chars": 4332,
+   "home_chars": 5562,
    "pages": 2,
-   "deal_chars": 0,
-   "outcome": "unchanged"
+   "deal_chars": 433,
+   "outcome": "deferred_budget"
   },
   "earls.ca": {
    "url": "https://www.earls.ca/locations/search/details/54/edmonton/restaurant/earls-edmonton-crossroads",
@@ -352,7 +352,7 @@
    "url": "https://www.chezcora.com/sherwood-park",
    "locations": 7,
    "status": "ok",
-   "home_chars": 6568,
+   "home_chars": 5796,
    "pages": 1,
    "deal_chars": 0,
    "outcome": "unchanged"
@@ -555,7 +555,7 @@
    "status": "ok",
    "home_chars": 4320,
    "pages": 5,
-   "deal_chars": 4393,
+   "deal_chars": 4408,
    "unconfirmed": true,
    "outcome": "unchanged"
   },
@@ -1163,7 +1163,7 @@
    "url": "https://chop.ca/alberta/edmonton-steak-restaurant/downtown-sutton-place",
    "locations": 2,
    "status": "ok",
-   "home_chars": 3333,
+   "home_chars": 3226,
    "pages": 2,
    "deal_chars": 818,
    "outcome": "unchanged"
@@ -1314,7 +1314,6 @@
   "shopinedmonton.com": {
    "url": "http://www.shopinedmonton.com",
    "locations": 2,
-   "fallback": "timeout",
    "js_page": true,
    "status": "ok",
    "home_chars": 44,
@@ -1345,7 +1344,7 @@
    "url": "https://joeysfishshack.com",
    "locations": 2,
    "status": "ok",
-   "home_chars": 1729,
+   "home_chars": 1727,
    "pages": 2,
    "deal_chars": 1151,
    "unconfirmed": true,
@@ -1355,7 +1354,7 @@
    "url": "https://www.jugojuice.com",
    "locations": 2,
    "status": "ok",
-   "home_chars": 2989,
+   "home_chars": 3144,
    "pages": 1,
    "deal_chars": 0,
    "outcome": "unchanged"
@@ -1448,7 +1447,7 @@
    "url": "https://newindianrestaurant.ca",
    "locations": 2,
    "status": "ok",
-   "home_chars": 1192,
+   "home_chars": 1189,
    "pages": 1,
    "deal_chars": 0,
    "outcome": "unchanged"
@@ -1504,9 +1503,9 @@
    "locations": 2,
    "js_page": true,
    "status": "ok",
-   "home_chars": 3829,
+   "home_chars": 2969,
    "pages": 2,
-   "deal_chars": 907,
+   "deal_chars": 905,
    "outcome": "deferred_budget"
   },
   "orangejulius.com": {
@@ -1793,9 +1792,11 @@
   "doncherryssportsgrill.com": {
    "url": "http://doncherryssportsgrill.com/en/index.php",
    "locations": 2,
-   "fallback": "HTTP 403",
-   "status": "HTTP 403",
-   "outcome": "unreachable"
+   "status": "ok",
+   "home_chars": 13201,
+   "pages": 1,
+   "deal_chars": 101,
+   "outcome": "unchanged"
   },
   "vonssteakhouse.com": {
    "url": "http://www.vonssteakhouse.com",
@@ -1803,7 +1804,7 @@
    "status": "ok",
    "home_chars": 5145,
    "pages": 5,
-   "deal_chars": 4943,
+   "deal_chars": 4955,
    "outcome": "deferred_budget"
   },
   "wildwingrestaurants.com": {
@@ -1832,12 +1833,10 @@
   "7kitchensyeg.smartonlineorder.com": {
    "url": "https://7kitchensyeg.smartonlineorder.com",
    "locations": 1,
-   "js_page": true,
    "status": "ok",
-   "home_chars": 8550,
-   "pages": 2,
-   "deal_chars": 7866,
-   "unconfirmed": true,
+   "home_chars": 359,
+   "pages": 1,
+   "deal_chars": 0,
    "outcome": "unchanged"
   },
   "87pizzadonair.ca": {
@@ -1872,9 +1871,9 @@
    "url": "https://www.aaachineserestaurant.com",
    "locations": 1,
    "status": "ok",
-   "home_chars": 6572,
+   "home_chars": 6553,
    "pages": 5,
-   "deal_chars": 8535,
+   "deal_chars": 8530,
    "outcome": "deferred_budget"
   },
   "aachysedmonton.com": {
@@ -2393,9 +2392,9 @@
    "locations": 1,
    "js_page": true,
    "status": "ok",
-   "home_chars": 0,
+   "home_chars": 424,
    "pages": 1,
-   "deal_chars": 0,
+   "deal_chars": 283,
    "result": "no deal words found",
    "outcome": "no_deals"
   },
@@ -2524,9 +2523,11 @@
   "bunkerslive.ca": {
    "url": "http://www.bunkerslive.ca",
    "locations": 1,
-   "fallback": "can't connect (site down or domain gone)",
-   "status": "can't connect (site down or domain gone)",
-   "outcome": "unreachable"
+   "status": "ok",
+   "home_chars": 1627,
+   "pages": 1,
+   "deal_chars": 1158,
+   "outcome": "unchanged"
   },
   "buokfresh.ca": {
    "url": "https://www.buokfresh.ca",
@@ -2668,9 +2669,9 @@
    "locations": 1,
    "status": "ok",
    "home_chars": 1967,
-   "pages": 5,
-   "deal_chars": 5815,
-   "outcome": "deferred_budget"
+   "pages": 4,
+   "deal_chars": 4091,
+   "outcome": "deferred_ai_backoff"
   },
   "candidcoffeeroasters.ca": {
    "url": "https://candidcoffeeroasters.ca",
@@ -2740,7 +2741,7 @@
    "status": "ok",
    "home_chars": 3798,
    "pages": 4,
-   "deal_chars": 3184,
+   "deal_chars": 3181,
    "outcome": "deferred_budget"
   },
   "casselwoodpub.com": {
@@ -2784,10 +2785,10 @@
    "locations": 1,
    "js_page": true,
    "status": "ok",
-   "home_chars": 2959,
+   "home_chars": 3202,
    "pages": 1,
-   "deal_chars": 1843,
-   "outcome": "unchanged"
+   "deal_chars": 1929,
+   "outcome": "deferred_budget"
   },
   "wem.ca": {
    "url": "https://www.wem.ca/directory/stores/cedars-shawarma-kabab",
@@ -3010,9 +3011,12 @@
   "clareviewchineserestaurant.com": {
    "url": "http://www.clareviewchineserestaurant.com",
    "locations": 1,
-   "fallback": "can't connect (site down or domain gone)",
-   "status": "can't connect (site down or domain gone)",
-   "outcome": "unreachable"
+   "js_page": true,
+   "status": "ok",
+   "home_chars": 181,
+   "pages": 1,
+   "deal_chars": 0,
+   "outcome": "unchanged"
   },
   "clarksrestaurant3.placeweb.site": {
    "url": "http://clarksrestaurant3.placeweb.site",
@@ -3038,8 +3042,7 @@
    "home_chars": 0,
    "pages": 1,
    "deal_chars": 0,
-   "result": "no deal words found",
-   "outcome": "no_deals"
+   "outcome": "unchanged"
   },
   "coffeebureau.ca": {
    "url": "https://www.coffeebureau.ca",
@@ -3049,8 +3052,7 @@
    "home_chars": 0,
    "pages": 1,
    "deal_chars": 0,
-   "result": "no deal words found",
-   "outcome": "no_deals"
+   "outcome": "unchanged"
   },
   "coliseumsteak.com": {
    "url": "https://coliseumsteak.com",
@@ -3202,9 +3204,9 @@
    "url": "http://www.costco.ca/warehouse-locations/sherwood-park-ab-544.html",
    "locations": 1,
    "status": "ok",
-   "home_chars": 5417,
+   "home_chars": 5426,
    "pages": 5,
-   "deal_chars": 2966,
+   "deal_chars": 3048,
    "unconfirmed": true,
    "outcome": "unchanged"
   },
@@ -3506,7 +3508,7 @@
    "url": "http://donairexpressedmonton.gastrobars.com",
    "locations": 1,
    "status": "ok",
-   "home_chars": 2738,
+   "home_chars": 2736,
    "pages": 1,
    "deal_chars": 0,
    "outcome": "unchanged"
@@ -3582,9 +3584,9 @@
    "url": "https://dreamdonairandpizza.ca",
    "locations": 1,
    "status": "ok",
-   "home_chars": 1721,
+   "home_chars": 1815,
    "pages": 2,
-   "deal_chars": 564,
+   "deal_chars": 592,
    "outcome": "deferred_budget"
   },
   "duchessbakeshop.com": {
@@ -3602,7 +3604,7 @@
    "status": "ok",
    "home_chars": 3096,
    "pages": 3,
-   "deal_chars": 5072,
+   "deal_chars": 4823,
    "outcome": "deferred_budget"
   },
   "dusterspub.tumblr.com": {
@@ -3616,10 +3618,11 @@
    "url": "https://earlofsandwichusa.com/locations/mayfair",
    "locations": 1,
    "status": "ok",
-   "home_chars": 3121,
+   "home_chars": 3141,
    "pages": 1,
    "deal_chars": 233,
-   "outcome": "unchanged"
+   "result": "no deal words found",
+   "outcome": "no_deals"
   },
   "earthsrefillerycoop.ca": {
    "url": "https://earthsrefillerycoop.ca",
@@ -3627,7 +3630,7 @@
    "status": "ok",
    "home_chars": 1581,
    "pages": 5,
-   "deal_chars": 7678,
+   "deal_chars": 7508,
    "outcome": "deferred_budget"
   },
   "eastsidemarios.com": {
@@ -3825,10 +3828,10 @@
    "url": "https://fattoush4u.ca",
    "locations": 1,
    "status": "ok",
-   "home_chars": 3710,
+   "home_chars": 3698,
    "pages": 1,
-   "deal_chars": 2018,
-   "outcome": "unchanged"
+   "deal_chars": 2012,
+   "outcome": "deferred_budget"
   },
   "fawkescoffee.com": {
    "url": "https://www.fawkescoffee.com",
@@ -3879,10 +3882,10 @@
    "locations": 1,
    "js_page": true,
    "status": "ok",
-   "home_chars": 277,
+   "home_chars": 165,
    "pages": 2,
-   "deal_chars": 561,
-   "outcome": "unchanged"
+   "deal_chars": 351,
+   "outcome": "deferred_budget"
   },
   "kickstarter.com": {
    "url": "https://www.kickstarter.com/projects/bbhg/the-gibbard-block-burgers-bagels-beers-and-more",
@@ -3997,7 +4000,7 @@
    "url": "http://grandmapizza.ca",
    "locations": 1,
    "status": "ok",
-   "home_chars": 6178,
+   "home_chars": 6327,
    "pages": 2,
    "deal_chars": 10414,
    "outcome": "unchanged"
@@ -4063,9 +4066,9 @@
    "url": "http://hakoneedmonton.gastrobars.com",
    "locations": 1,
    "status": "ok",
-   "home_chars": 7959,
+   "home_chars": 7960,
    "pages": 1,
-   "deal_chars": 3291,
+   "deal_chars": 3292,
    "outcome": "deferred_budget"
   },
   "halongbaynoodlehouse.com": {
@@ -4145,10 +4148,10 @@
    "url": "https://hidozosushiedmonton.com",
    "locations": 1,
    "status": "ok",
-   "home_chars": 1591,
+   "home_chars": 1666,
    "pages": 2,
-   "deal_chars": 242,
-   "outcome": "deferred_budget"
+   "deal_chars": 288,
+   "outcome": "unchanged"
   },
   "thehighdough.ca": {
    "url": "http://www.thehighdough.ca",
@@ -4420,7 +4423,7 @@
    "url": "https://joeysfishshack.ca",
    "locations": 1,
    "status": "ok",
-   "home_chars": 1729,
+   "home_chars": 1727,
    "pages": 2,
    "deal_chars": 1772,
    "unconfirmed": true,
@@ -4453,17 +4456,15 @@
   "juicychills.com": {
    "url": "http://juicychills.com",
    "locations": 1,
-   "status": "ok",
-   "home_chars": 4508,
-   "pages": 1,
-   "deal_chars": 0,
-   "outcome": "unchanged"
+   "fallback": "robots.txt unavailable",
+   "status": "robots.txt unavailable",
+   "outcome": "unreachable"
   },
   "juliosbarrio.com": {
    "url": "https://juliosbarrio.com",
    "locations": 1,
    "status": "ok",
-   "home_chars": 1725,
+   "home_chars": 1756,
    "pages": 1,
    "deal_chars": 743,
    "outcome": "unchanged"
@@ -4486,7 +4487,7 @@
    "url": "http://www.kabukisushigrill.com",
    "locations": 1,
    "status": "ok",
-   "home_chars": 139965,
+   "home_chars": 398,
    "pages": 1,
    "deal_chars": 0,
    "outcome": "unchanged"
@@ -4578,7 +4579,7 @@
    "locations": 1,
    "fallback": "robots.txt unavailable",
    "status": "robots.txt unavailable",
-   "outcome": "unreachable"
+   "outcome": "gone"
   },
   "kimchikoreandelight.com": {
    "url": "http://www.kimchikoreandelight.com",
@@ -4994,10 +4995,10 @@
    "locations": 1,
    "js_page": true,
    "status": "ok",
-   "home_chars": 6134,
+   "home_chars": 6136,
    "pages": 1,
-   "deal_chars": 5603,
-   "outcome": "deferred_budget"
+   "deal_chars": 5605,
+   "outcome": "unchanged"
   },
   "makiedmonton.com": {
    "url": "https://makiedmonton.com",
@@ -5096,11 +5097,8 @@
    "url": "http://menchies.com/location/garneau",
    "locations": 1,
    "fallback": "HTTP 520",
-   "status": "ok",
-   "home_chars": 2738,
-   "pages": 1,
-   "deal_chars": 1739,
-   "outcome": "deferred_budget"
+   "status": "HTTP 520",
+   "outcome": "unreachable"
   },
   "menjiroramen.com": {
    "url": "https://www.menjiroramen.com",
@@ -5115,7 +5113,7 @@
    "status": "ok",
    "home_chars": 4108,
    "pages": 5,
-   "deal_chars": 1582,
+   "deal_chars": 1792,
    "outcome": "deferred_budget"
   },
   "metrobilliards.com": {
@@ -5124,7 +5122,7 @@
    "status": "ok",
    "home_chars": 4807,
    "pages": 3,
-   "deal_chars": 2772,
+   "deal_chars": 2792,
    "outcome": "deferred_budget"
   },
   "mezbaanindianbistro.com": {
@@ -5139,11 +5137,9 @@
   "midwaybar.ca": {
    "url": "https://midwaybar.ca",
    "locations": 1,
-   "status": "ok",
-   "home_chars": 6920,
-   "pages": 1,
-   "deal_chars": 268,
-   "outcome": "deferred_budget"
+   "fallback": "robots.txt unavailable",
+   "status": "robots.txt unavailable",
+   "outcome": "unreachable"
   },
   "milestonesrestaurants.com": {
    "url": "https://milestonesrestaurants.com",
@@ -5378,9 +5374,9 @@
    "url": "http://www.nhatrangrestaurant.ca",
    "locations": 1,
    "status": "ok",
-   "home_chars": 1980,
+   "home_chars": 2058,
    "pages": 2,
-   "deal_chars": 1068,
+   "deal_chars": 1128,
    "unconfirmed": true,
    "outcome": "unchanged"
   },
@@ -5431,7 +5427,7 @@
    "url": "https://noodle42.ca",
    "locations": 1,
    "status": "ok",
-   "home_chars": 1571,
+   "home_chars": 1565,
    "pages": 1,
    "deal_chars": 0,
    "outcome": "unchanged"
@@ -5568,7 +5564,7 @@
    "url": "http://www.ontherocksedmonton.com",
    "locations": 1,
    "status": "ok",
-   "home_chars": 4303,
+   "home_chars": 4308,
    "pages": 3,
    "deal_chars": 8214,
    "outcome": "deferred_budget"
@@ -5696,7 +5692,7 @@
    "url": "https://phophat.ca",
    "locations": 1,
    "status": "ok",
-   "home_chars": 1795,
+   "home_chars": 1889,
    "pages": 1,
    "deal_chars": 328,
    "outcome": "deferred_budget"
@@ -5712,9 +5708,9 @@
    "url": "http://www.phosonghuongvietnamese.com",
    "locations": 1,
    "status": "ok",
-   "home_chars": 2259,
+   "home_chars": 2211,
    "pages": 3,
-   "deal_chars": 2286,
+   "deal_chars": 2238,
    "outcome": "deferred_budget"
   },
   "photasty.ca": {
@@ -5791,9 +5787,11 @@
   "pitabake.com": {
    "url": "http://www.pitabake.com",
    "locations": 1,
-   "fallback": "can't connect (site down or domain gone)",
-   "status": "can't connect (site down or domain gone)",
-   "outcome": "unreachable"
+   "status": "ok",
+   "home_chars": 4528,
+   "pages": 1,
+   "deal_chars": 1393,
+   "outcome": "unchanged"
   },
   "pizzagarage.ca": {
    "url": "http://www.pizzagarage.ca",
@@ -5845,7 +5843,7 @@
    "home_chars": 4778,
    "pages": 1,
    "deal_chars": 3996,
-   "outcome": "unchanged"
+   "outcome": "deferred_budget"
   },
   "powerlounge.ca": {
    "url": "http://powerlounge.ca",
@@ -6058,16 +6056,23 @@
   "romansteakandpizza.ca": {
    "url": "http://www.romansteakandpizza.ca",
    "locations": 1,
-   "fallback": "can't connect (site down or domain gone)",
-   "status": "can't connect (site down or domain gone)",
-   "outcome": "unreachable"
+   "js_page": true,
+   "status": "ok",
+   "home_chars": 257,
+   "pages": 1,
+   "deal_chars": 0,
+   "outcome": "unchanged"
   },
   "roomatthetop.ca": {
    "url": "http://www.roomatthetop.ca",
    "locations": 1,
-   "fallback": "robots.txt unavailable",
-   "status": "robots.txt unavailable",
-   "outcome": "unreachable"
+   "fallback": "timeout",
+   "status": "ok",
+   "home_chars": 4287,
+   "pages": 1,
+   "deal_chars": 884,
+   "result": "no deal words found",
+   "outcome": "no_deals"
   },
   "rootofbeirut.com": {
    "url": "http://rootofbeirut.com",
@@ -6233,7 +6238,7 @@
    "locations": 1,
    "fallback": "HTTP 500",
    "status": "HTTP 500",
-   "outcome": "unreachable"
+   "outcome": "gone"
   },
   "seachangebeer.com": {
    "url": "https://www.seachangebeer.com",
@@ -6332,9 +6337,11 @@
   "smiliesplace.com": {
    "url": "http://www.smiliesplace.com",
    "locations": 1,
-   "fallback": "can't connect (site down or domain gone)",
-   "status": "can't connect (site down or domain gone)",
-   "outcome": "unreachable"
+   "status": "ok",
+   "home_chars": 2593,
+   "pages": 1,
+   "deal_chars": 1118,
+   "outcome": "unchanged"
   },
   "smiliesvillage.ca": {
    "url": "http://www.smiliesvillage.ca",
@@ -6426,7 +6433,7 @@
    "url": "https://locations.stlouiswings.com/ab-edmonton-8204",
    "locations": 1,
    "status": "ok",
-   "home_chars": 4036,
+   "home_chars": 4018,
    "pages": 5,
    "deal_chars": 7012,
    "outcome": "deferred_budget"
@@ -6523,7 +6530,7 @@
    "url": "https://locations.sunsetgrill.ca/restaurant/st-albert-albert",
    "locations": 1,
    "status": "ok",
-   "home_chars": 14095,
+   "home_chars": 14290,
    "pages": 1,
    "deal_chars": 3031,
    "outcome": "unchanged"
@@ -6532,10 +6539,10 @@
    "url": "https://www.sushimadang.com",
    "locations": 1,
    "status": "ok",
-   "home_chars": 12198,
+   "home_chars": 12152,
    "pages": 2,
-   "deal_chars": 11979,
-   "outcome": "unchanged"
+   "deal_chars": 11845,
+   "outcome": "deferred_budget"
   },
   "sushiparkstalbert.com": {
    "url": "https://www.sushiparkstalbert.com",
@@ -6621,9 +6628,9 @@
    "locations": 1,
    "js_page": true,
    "status": "ok",
-   "home_chars": 424,
+   "home_chars": 430,
    "pages": 1,
-   "deal_chars": 194,
+   "deal_chars": 200,
    "unconfirmed": true,
    "outcome": "unchanged"
   },
@@ -6881,11 +6888,9 @@
   "thatbarbqplace.com": {
    "url": "http://thatbarbqplace.com",
    "locations": 1,
-   "status": "ok",
-   "home_chars": 1469,
-   "pages": 1,
-   "deal_chars": 0,
-   "outcome": "unchanged"
+   "fallback": "can't connect (site down or domain gone)",
+   "status": "can't connect (site down or domain gone)",
+   "outcome": "unreachable"
   },
   "the3amigos.ca": {
    "url": "https://the3amigos.ca",
@@ -6951,9 +6956,11 @@
   "blackbullkitchen.com": {
    "url": "https://blackbullkitchen.com",
    "locations": 1,
-   "fallback": "can't connect (site down or domain gone)",
-   "status": "can't connect (site down or domain gone)",
-   "outcome": "unreachable"
+   "status": "ok",
+   "home_chars": 5706,
+   "pages": 1,
+   "deal_chars": 682,
+   "outcome": "unchanged"
   },
   "blackdog.ca": {
    "url": "https://www.blackdog.ca",
@@ -7033,9 +7040,9 @@
    "url": "http://www.thecarrot.ca",
    "locations": 1,
    "status": "ok",
-   "home_chars": 4028,
+   "home_chars": 3754,
    "pages": 5,
-   "deal_chars": 3179,
+   "deal_chars": 3801,
    "outcome": "deferred_budget"
   },
   "thecommon.ca": {
@@ -7078,8 +7085,8 @@
    "locations": 1,
    "status": "ok",
    "home_chars": 4041,
-   "pages": 2,
-   "deal_chars": 7647,
+   "pages": 4,
+   "deal_chars": 10054,
    "outcome": "deferred_budget"
   },
   "theflamepizza.ca": {
@@ -7252,9 +7259,11 @@
   "varsityburgers.ca": {
    "url": "http://varsityburgers.ca",
    "locations": 1,
-   "fallback": "can't connect (site down or domain gone)",
-   "status": "can't connect (site down or domain gone)",
-   "outcome": "unreachable"
+   "status": "ok",
+   "home_chars": 1481,
+   "pages": 1,
+   "deal_chars": 173,
+   "outcome": "unchanged"
   },
   "smokebar.ca": {
    "url": "https://smokebar.ca",
@@ -7559,16 +7568,19 @@
   "versatospizza.com": {
    "url": "https://www.versatospizza.com",
    "locations": 1,
-   "fallback": "can't connect (site down or domain gone)",
-   "status": "can't connect (site down or domain gone)",
-   "outcome": "unreachable"
+   "js_page": true,
+   "status": "ok",
+   "home_chars": 141,
+   "pages": 1,
+   "deal_chars": 0,
+   "outcome": "unchanged"
   },
   "clover.com": {
    "url": "https://www.clover.com/online-ordering/vetrina-cafe-edmonton",
    "locations": 1,
    "js_page": true,
    "status": "ok",
-   "home_chars": 3872,
+   "home_chars": 3991,
    "pages": 2,
    "deal_chars": 2982,
    "outcome": "unchanged"
@@ -7644,7 +7656,7 @@
    "url": "https://wavescoffee.ca/location/hampton-landing",
    "locations": 1,
    "status": "ok",
-   "home_chars": 2684,
+   "home_chars": 2680,
    "pages": 1,
    "deal_chars": 1367,
    "outcome": "deferred_budget"
@@ -7683,7 +7695,7 @@
    "url": "https://www.wokhousestalbert.com",
    "locations": 1,
    "status": "ok",
-   "home_chars": 8829,
+   "home_chars": 8833,
    "pages": 1,
    "deal_chars": 6306,
    "outcome": "unchanged"
@@ -7752,9 +7764,9 @@
    "locations": 1,
    "status": "ok",
    "home_chars": 495,
-   "pages": 4,
-   "deal_chars": 201,
-   "outcome": "unchanged"
+   "pages": 5,
+   "deal_chars": 200,
+   "outcome": "deferred_budget"
   },
   "yegkebabs.ca": {
    "url": "http://www.yegkebabs.ca",
