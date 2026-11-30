@@ -48,9 +48,20 @@ BOT = "FoodishBot"  # the name robots.txt rules are matched against
 UA = "Mozilla/5.0 (compatible; FoodishBot/1.0; +https://www.foodish.ca/bot)"
 HEADERS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8", "Accept-Language": "en-CA,en;q=0.8"}
 REASONS = {}  # url -> why it couldn't be read (for the diagnostics report)
-DEAL_LINK = re.compile(r"special|deal|promo|happy[-_ ]?hour|offer|feature|daily|weekly|wing|taco[-_ ]?tue|events?|what'?s[-_ ]on|lto|limited", re.I)
-DEAL_WORDS = re.compile(r"(\$\s?\d|\d\s?¢|half[- ]?price|1/2 price|happy hour|% off|bogo|buy one|two for|2 for|special|wing (night|wednesday)|kids eat free|daily deal)", re.I)
+# Happy hours go by other names: "aperitivo" (Oretta), "Stock Hour" (STOCK Bar), "social hour", "apéro".
+# So a link to "…-hour" (not "hours", the opening-hours page) or "aperitivo" counts as a deal link, and a
+# menu page is read too (last, if there's room), because that's where PDF menus are usually linked from.
+DEAL_LINK = re.compile(r"special|deal|promo|happy[-_ ]?hour|offer|feature|daily|weekly|wing|taco[-_ ]?tue|events?|what'?s[-_ ]on|lto|limited"
+                       r"|aperiti|ap[eé]ro|hour(?!s)", re.I)
+MENU_LINK = re.compile(r"\bmenus?\b", re.I)
+DEAL_WORDS = re.compile(r"(\$\s?\d|\d\s?¢|half[- ]?price|1/2 price|happy hour|% off|bogo|buy one|two for|2 for|special|wing (night|wednesday)|kids eat free|daily deal"
+                        r"|aperitiv|ap[eé]ro\b"
+                        # a named "hour" followed by its days or times: "Stock Hour\nMonday-Thursday | 3-6pm"
+                        r"|\b[a-z]+ hour\b[\s|:–-]*(?:mon|tue|wed|thu|fri|sat|sun|daily|every|\d))", re.I)
 MAX_PAGES_PER_SITE = 5
+MAX_PDFS_PER_SITE = 2   # deal-looking PDF menus read per site ("Aperitivo menu.pdf", "Happy hour.pdf")
+PDF_PAGES = 6           # only the first few pages of a PDF are read
+PDF_CHARS = 20_000      # most text kept from one PDF
 MAX_CHARS = 14000
 REMOVED = ROOT / "data" / "removed.json"  # restaurants that asked to be taken off Foodish (shared by every city)
 STALE_DAYS = 14  # keep a site's last known deals this long if the site is temporarily down
@@ -311,18 +322,70 @@ def _robots_say(url):
     return None if allowed(url) else robots_reason(url)
 
 
+def _maybe_html(ctype) -> bool:
+    """A content-type that is HTML, or missing ("", or only a charset): worth downloading to look at."""
+    kind = (ctype or "").split(";")[0].strip().lower()
+    return "html" in kind or kind == ""
+
+
+def looks_like_html(body) -> bool:
+    """True if a page's first bytes look like a web page (for servers that don't say what they sent)."""
+    head = (body or b"")[:2000].lstrip().lower()
+    return head.startswith((b"<!doctype html", b"<html")) or b"<html" in head or b"<head" in head
+
+
+def get_pdf(url):
+    """The text of a PDF menu, or None. Only the first PDF_PAGES pages and PDF_CHARS characters are kept.
+    A PDF that is only a picture (a scanned or exported image) has no text to read and gives None."""
+    if not allowed(url):
+        REASONS[url] = robots_reason(url)
+        return None
+    try:
+        r, body = bounded(download, url, PAGE_BYTES, want=lambda r: r.status_code == 200, robots=_robots_say)
+        if r.status_code != 200:
+            REASONS[url] = f"HTTP {r.status_code}"
+            return None
+        if not body.startswith(b"%PDF"):
+            REASONS[url] = "not a PDF"
+            return None
+        text = bounded(pdf_text, body)
+    except Exception as e:  # noqa: BLE001  a broken or hostile PDF is skipped, never a crash
+        REASONS[url] = why_unread(e)
+        return None
+    if not text.strip():
+        REASONS[url] = "PDF has no text (picture only)"
+        return None
+    return text
+
+
+def pdf_text(body: bytes) -> str:
+    """Text from a PDF's first pages, one line per line (pypdf: plain Python, no outside programs)."""
+    import io
+    from pypdf import PdfReader
+    reader = PdfReader(io.BytesIO(body))
+    out = []
+    for pg in reader.pages[:PDF_PAGES]:
+        out.append(pg.extract_text() or "")
+        if sum(len(x) for x in out) > PDF_CHARS:
+            break
+    text = re.sub(r"[ \t]+", " ", "\n".join(out))
+    return re.sub(r"\n\s*\n+", "\n", text).strip()[:PDF_CHARS]
+
+
 def get(url):
     if not allowed(url):
         REASONS[url] = robots_reason(url)
         return None
     try:
-        page = lambda r: r.status_code == 200 and "html" in r.headers.get("content-type", "")  # noqa: E731
+        # Some servers send a page without saying what it is (no content-type; Pickle Barrel's branch pages
+        # did in Nov 2026). Those are downloaded too, and kept only if the bytes look like a web page.
+        page = lambda r: r.status_code == 200 and _maybe_html(r.headers.get("content-type", ""))  # noqa: E731
         r, body = bounded(download, url, PAGE_BYTES, want=page, robots=_robots_say)
         ctype = r.headers.get("content-type", "")
         if r.status_code != 200:
             REASONS[url] = f"HTTP {r.status_code}"
             return None
-        if "html" not in ctype:
+        if "html" not in ctype and not (_maybe_html(ctype) and looks_like_html(body)):
             REASONS[url] = f"not a web page ({ctype.split(';')[0] or 'unknown type'})"
             return None
         if "charset" in ctype.lower():
@@ -451,17 +514,39 @@ def visible_text(html):
 
 def candidate_links(html, base):
     soup = BeautifulSoup(html, "html.parser")
-    out = []
+    out, menus = [], []
     for a in soup.find_all("a", href=True):
         href = urljoin(base, a["href"].split("#")[0])
         if domain(href) != domain(base) or not href.startswith("http"):
             continue
+        if re.search(r"\.(pdf|jpg|jpeg|png|zip)$", urlparse(href).path, re.I):
+            continue
         label = (a.get_text(" ", strip=True) + " " + href)
-        if DEAL_LINK.search(label) and href not in out and not re.search(r"\.(pdf|jpg|png|zip)$", href, re.I):
+        if DEAL_LINK.search(label) and href not in out:
             out.append(href)
-    # prefer the most deal-like links
-    out.sort(key=lambda h: (0 if re.search(r"special|deal|happy", h, re.I) else 1, len(h)))
-    return out[: MAX_PAGES_PER_SITE - 1]
+        elif MENU_LINK.search(label) and href not in menus:
+            menus.append(href)
+    # prefer the most deal-like links; a menu page only fills a slot that is left over
+    out.sort(key=lambda h: (0 if re.search(r"special|deal|happy|aperiti|hour", h, re.I) else 1, len(h)))
+    menus.sort(key=len)
+    return (out + [m for m in menus if m not in out])[: MAX_PAGES_PER_SITE - 1]
+
+
+def pdf_links(html, base) -> list[str]:
+    """Links to deal-looking PDF menus on a page: "Aperitivo (Midtown).pdf", a "Happy Hour" link to a .pdf.
+    The PDF may be kept on another host (site builders put files on their own servers), so any public web
+    address is fine: download() checks the address and robots.txt before it is opened."""
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for a in soup.find_all("a", href=True):
+        href = urljoin(base, a["href"].split("#")[0])
+        if not href.startswith("http") or not re.search(r"\.pdf$", urlparse(href).path, re.I):
+            continue
+        label = a.get_text(" ", strip=True) + " " + (a.get("title") or "") + " " + href
+        if DEAL_LINK.search(label) and href not in out:
+            out.append(href)
+    out.sort(key=lambda h: (0 if re.search(r"happy|aperiti|hour|special|deal", h, re.I) else 1, len(h)))
+    return out
 
 
 _read = {}  # site url -> (text, facts): a chain with branches in two cities is fetched once per run
@@ -499,6 +584,7 @@ def read_site(site, info, clock=time.monotonic):
     info["home_chars"] = len(visible_text(home))
     pages = [(site, visible_text(home))]
     _full_text[site] = pages[0][1][:200_000]
+    pdfs = pdf_links(home, site)
     for link in candidate_links(home, site):
         if clock() - started > SITE_SECONDS:  # a slow site: what we have is enough for today
             info["cut_short"] = True
@@ -507,9 +593,22 @@ def read_site(site, info, clock=time.monotonic):
         if html:
             pages.append((link, visible_text(html)))
             _full_text[site] = (_full_text.get(site, "") + "\n" + pages[-1][1])[:400_000]
+            pdfs += [p for p in pdf_links(html, link) if p not in pdfs]
         time.sleep(0.5)  # be polite
-    # keep only the deal-relevant chunks of each page
+    # deal-looking PDF menus (aperitivo, happy hour): a PDF is short and about the deal, so all of its text
+    # goes to the AI (first, so the overall limit can't cut it off), not just the lines near a price
     blocks = []
+    for link in pdfs[:MAX_PDFS_PER_SITE]:
+        if clock() - started > SITE_SECONDS:
+            info["cut_short"] = True
+            break
+        text = get_pdf(link)
+        if text:
+            info["pdfs"] = info.get("pdfs", 0) + 1
+            blocks.append(f"### PAGE: {link}\n" + text[:6000])
+            _full_text[site] = (_full_text.get(site, "") + "\n" + text)[:400_000]
+        time.sleep(0.5)
+    # keep only the deal-relevant chunks of each page
     for url, text in pages:
         lines = text.splitlines()
         keep = set()
