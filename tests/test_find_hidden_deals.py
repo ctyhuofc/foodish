@@ -81,6 +81,56 @@ class OtherNamesForHappyHour(unittest.TestCase):
         self.assertIn("https://x.ca/menus", scrape.candidate_links('<a href="/menus">Menus</a>', "https://x.ca/"))
 
 
+class HappyHourByItsShape(unittest.TestCase):
+    """A time window with prices under it is a possible deal, whatever it's called (no deal word needed)."""
+    DEALS = {
+        "no name, no $": "Bar menu\nMon–Fri 3–6\nbeer 5\nwine 7\nnachos 9",
+        "STOCK": "STOCK\nHOUR\nMonday-Thursday|3-6pm\nCOCKTAILS\n10\nAPEROL SPRITZ (2oz/alc)\nBEER\n5\nWINE (5oz/alc)\n5",
+        "Oretta": "aperitivo\nMONDAY TO FRIDAY\n2 TO 7\n&\n9 TO CLOSE\nat the bar\n7\nROSSO\n10\nPROSECCO",
+        "24h clock": "Lounge\n15:00–18:00\nPints $6\nWells $5",
+        "late night": "Late night\n9pm to close\nWings 1.00\nTacos 3",
+    }
+    NOT_DEALS = {
+        "opening hours": "Hours\nMon-Fri 11am-10pm\nSat 10am-11pm\nBurger $16\nSalad $14",
+        "opening hours, no heading": "Mon-Fri 11am-10pm\nSat 10am-11pm\nBurger $16\nSalad $14",
+        "open daily": "Open daily 11-10\nBurger 16\nSalad 14",
+        "kitchen": "Kitchen 4-9pm\nBurger 16\nSalad 14",
+        "party size": "Groups of 2-8 guests on Friday\nBurger $16\nSalad $14",
+        "phone": "Call 416-489-1020 Monday\nBurger $16\nSalad $14",
+        "a window with nothing priced under it": "Patio party Friday 3-6pm\nLive music\nDJ Sam",
+        "a menu with no window": "Mains\nBurger 16\nSteak 38\nSalad 14",
+    }
+
+    def test_deal_windows_are_found(self):
+        for name, text in self.DEALS.items():
+            self.assertTrue(scrape.deal_windows(text.splitlines()), name)
+
+    def test_opening_hours_and_other_ranges_are_not(self):
+        for name, text in self.NOT_DEALS.items():
+            self.assertFalse(scrape.deal_windows(text.splitlines()), name)
+
+    def test_a_deal_window_alone_is_enough_to_ask_the_ai(self):
+        text = self.DEALS["no name, no $"]
+        self.assertFalse(scrape.DEAL_WORDS.search(text))
+        self.assertTrue(scrape.looks_like_deal(text))
+        self.assertFalse(scrape.looks_like_deal(self.NOT_DEALS["a menu with no window"]))
+        self.assertFalse(scrape.looks_like_deal(None))
+
+    def test_the_whole_menu_under_a_window_reaches_the_ai(self):
+        menu = ["Welcome"] * 10 + ["Bar menu", "Mon–Fri 3–6"] + [f"Item {n}\n{n + 4}" for n in range(12)]
+        page = "<html><body>" + "".join(f"<p>{x}</p>" for x in "\n".join(menu).split("\n")) + "</body></html>"
+        with mock.patch.object(scrape, "get", lambda url: page if url == "https://x.ca/" else None), \
+             mock.patch.object(scrape.time, "sleep", lambda s: None):
+            text = scrape.read_site("https://x.ca/", {})
+        self.assertIn("Item 0", text)
+        self.assertIn("Item 11", text)  # far below the window, but part of its menu
+
+    def test_window_lengths(self):
+        for a, b, hours in [("3", "6pm", 3), ("2", "7", 5), ("11am", "10pm", 11), ("15:00", "18:00", 3),
+                            ("4:30 pm", "6:30 pm", 2), ("11", "2", 3), ("9pm", "close", None)]:
+            self.assertEqual(scrape._span_hours(a, b), hours, f"{a}-{b}")
+
+
 class PdfMenus(unittest.TestCase):
     def test_deal_looking_pdfs_are_found_even_on_another_host(self):
         html = """<a href="https://cdn.example.com/6aa1_Oretta%20Aperitivo%20(Midtown).pdf">Midtown</a>
