@@ -504,6 +504,83 @@ def render_js(url):
     return html
 
 
+# ---- a happy hour by its shape, whatever it's called ----
+# "Bar menu · Mon–Fri 3–6 · beer 5 · wine 7" has no deal word in it. What every happy hour has is a time window
+# with several prices under it. So a window like "3-6pm", "2 TO 7", "15:00–18:00" or "9 to close", followed
+# within a few lines by two or more prices (with or without a $), marks a possible deal, and the whole menu
+# section under it goes to the AI, which decides whether it really is one. Opening hours ("Open daily 11-10",
+# "Kitchen hours") are not deal windows.
+_T = r"\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?"
+TIME_WINDOW = re.compile(rf"(?<![\d$.,/-])({_T})\s*(?:-|–|—|to|until|till)\s*({_T}|close|closing)(?![\d%/-])", re.I)
+DAY_WORD = re.compile(r"\b(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|\bdaily\b|\bweekdays?\b|\bevery ?day\b", re.I)
+NOT_A_DEAL_WINDOW = re.compile(r"\b(?:open|opening|hours|closed|kitchen|delivery|pick-?up|take-?out|reservations?|"
+                               r"office|patio opens|doors|call|phone|ages?|years?|people|guests|seats?)\b", re.I)
+PRICE = re.compile(r"\$\s?\d{1,3}(?:\.\d{2})?|(?<![\d.:/$-])\b\d{1,2}(?:\.\d{2})?\b(?![\d:/%-]|\s*(?:[ap]\.?m|oz|ml|cl|l\b|g\b|kg|lb|"
+                   r"min|hr|hour|people|pcs?\b|pieces?|piece|guests|years?|st\b|nd\b|rd\b|th\b|ave|street|floor|to\b|until|till))", re.I)
+WINDOW_LOOKAHEAD = 15   # how many lines under a window to look for prices
+WINDOW_KEEP = 30        # how many lines under a window go to the AI (a full happy-hour menu)
+
+
+def _is_deal_window(lines, i) -> bool:
+    """Line i has a time range that reads like a deal's hours: it has am/pm, minutes or "close", or a day of
+    the week is on this line or the one above ("MONDAY TO FRIDAY" / "2 TO 7"), and it isn't opening hours."""
+    line = lines[i]
+    named = re.search(r"happy|aperiti|ap[eé]ro", line, re.I)
+    if len(line) > 120 or (not named and (NOT_A_DEAL_WINDOW.search(line) or (i and NOT_A_DEAL_WINDOW.search(lines[i - 1])))):
+        return False
+    for m in TIME_WINDOW.finditer(line):
+        a, b = m.group(1), m.group(2)
+        hours = _span_hours(a, b)
+        if hours is not None and hours > MAX_WINDOW_HOURS:  # "11am-10pm" is opening hours, not a happy hour
+            continue
+        exact = re.search(r"[ap]\.?m|[:.]\d{2}|clos", f"{a} {b}", re.I)
+        if exact or DAY_WORD.search(line) or (i and DAY_WORD.search(lines[i - 1])):
+            return True
+    return False
+
+
+MAX_WINDOW_HOURS = 6  # longer than this, a time range is a restaurant's opening hours
+
+
+def _hour(t):
+    """'3', '3pm', '15:00', '9:30 p.m.' -> (hour 0-23.99, whether am/pm or 24h time was written)."""
+    m = re.match(r"(\d{1,2})(?:[:.](\d{2}))?\s*([ap])?", t.strip(), re.I)
+    h = int(m.group(1)) % 24 + int(m.group(2) or 0) / 60
+    if m.group(3):
+        h = h % 12 + (12 if m.group(3).lower() == "p" else 0)
+    return h, bool(m.group(3)) or h >= 13
+
+
+def _span_hours(a, b):
+    """How long the window 'a to b' is, in hours; None when it runs to close."""
+    if re.match(r"clos", b, re.I):
+        return None
+    (h1, exact1), (h2, exact2) = _hour(a), _hour(b)
+    if not exact1 and exact2 and h2 >= 12 and h1 < 12 and h1 + 12 < h2:  # "3-6pm" is 3 pm to 6 pm
+        h1 += 12
+    if not exact1 and not exact2 and h2 <= h1:  # "9-1": into the night
+        h2 += 12
+    return (h2 - h1) % 24
+
+
+def deal_windows(lines) -> list[tuple[int, int]]:
+    """(first, end) line ranges to send to the AI: a deal window and the menu section under it, when two or more
+    prices follow within WINDOW_LOOKAHEAD lines (the window's own line doesn't count: "3-6" isn't a price)."""
+    out = []
+    for i in range(len(lines)):
+        if not _is_deal_window(lines, i):
+            continue
+        below = lines[i + 1: i + 1 + WINDOW_LOOKAHEAD]
+        if sum(len(PRICE.findall(x)) for x in below if not TIME_WINDOW.search(x)) >= 2:
+            out.append((max(0, i - 4), min(len(lines), i + 1 + WINDOW_KEEP)))
+    return out
+
+
+def looks_like_deal(text) -> bool:
+    """Worth asking the AI about: a deal word, or a deal window with prices under it."""
+    return bool(text) and bool(DEAL_WORDS.search(text) or deal_windows(text.splitlines()))
+
+
 def visible_text(html):
     soup = BeautifulSoup(html, "html.parser")
     for t in soup(["script", "style", "noscript", "svg", "iframe", "form"]):
@@ -608,13 +685,15 @@ def read_site(site, info, clock=time.monotonic):
             blocks.append(f"### PAGE: {link}\n" + text[:6000])
             _full_text[site] = (_full_text.get(site, "") + "\n" + text)[:400_000]
         time.sleep(0.5)
-    # keep only the deal-relevant chunks of each page
+    # keep only the deal-relevant chunks of each page, plus the whole menu section under a deal window
     for url, text in pages:
         lines = text.splitlines()
         keep = set()
         for i, line in enumerate(lines):
             if DEAL_WORDS.search(line) or re.search(r"\b(mon|tues|wednes|thurs|fri|satur|sun)day", line, re.I):
                 keep.update(range(max(0, i - 2), min(len(lines), i + 3)))
+        for a, b in deal_windows(lines):
+            keep.update(range(a, b))
         if keep:
             blocks.append(f"### PAGE: {url}\n" + "\n".join(lines[i] for i in sorted(keep)))
     info["pages"] = len(pages)
@@ -922,7 +1001,7 @@ def run_city(city, args):
         text, entry = texts[k], cache.get(k, {})
         h = hashlib.sha256(text.encode()).hexdigest() if text is not None else None
         step = ss.next_step(
-            readable=text is not None, fingerprint=h, has_deal_words=bool(text and DEAL_WORDS.search(text)),
+            readable=text is not None, fingerprint=h, has_deal_words=looks_like_deal(text),
             entry=entry, prompt_version=PROMPT_VERSION, stale_before=stale_before,
             budget_left=calls < max_calls and used_this_month + calls < monthly_cap, ai_stopped=breaker.stopped,
             blocked=report[k].get("status") in ss.BLOCKED_READS, today=TODAY,
