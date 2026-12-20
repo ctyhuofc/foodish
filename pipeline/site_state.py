@@ -8,10 +8,11 @@ Outcomes                what it means                                         sa
   unchanged             same page text as last time, same AI instructions      reused, no AI call
   extracted             new or changed text; the AI read it                     replaced
   no_deals              readable, but nothing that looks like a deal            cleared
-  blocked               its robots.txt blocks FoodishBot, or the restaurant     cleared
+  blocked               its robots.txt blocks FoodishBot, or the restaurant     cleared, fingerprint forgotten
                         asked to be removed (data/removed.json)
   unreachable           couldn't load the site today                            kept (up to STALE_DAYS)
-  gone                  unreachable for more than STALE_DAYS                    cleared
+  gone                  unreachable for more than STALE_DAYS                    cleared, fingerprint forgotten
+                                                                                (so it is read afresh if it returns)
   deferred_budget       changed, but today's/this month's AI limit is used up   kept; retried tomorrow
   ai_error              the AI call failed for this site                        kept; retried tomorrow
   deferred_ai_stopped   the AI kept failing the same way, so the run stopped    kept; retried tomorrow
@@ -66,6 +67,7 @@ SAME_ERROR_LIMIT = 3  # stop calling the AI after this many identical errors in 
 READ_OK = "ok"
 READ_REMOVED = "removed by request"        # listed in data/removed.json
 READ_ROBOTS = "blocked by robots.txt"
+READ_NEEDS_BROWSER = "needs a browser, and there was none today"  # a JavaScript-only page; unreachable today, deals kept
 BLOCKED_READS = (READ_REMOVED, READ_ROBOTS)  # -> outcome BLOCKED, deals cleared at once
 
 

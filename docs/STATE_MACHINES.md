@@ -68,7 +68,7 @@ stateDiagram-v2
     direction LR
     [*] --> blocked: robots.txt blocks FoodishBot, or listed in data/removed.json (deals removed at once)
     [*] --> unreachable: can't load
-    unreachable --> gone: still unreachable after 14 days (deals removed)
+    unreachable --> gone: still unreachable after 14 days (deals removed, fingerprint forgotten)
     [*] --> unchanged: same text, same AI instructions (no AI call)
     [*] --> no_deals: no deal words (deals cleared)
     [*] --> deferred_ai_stopped: AI already failed 3× the same way this run
@@ -90,7 +90,18 @@ Before the outcome, each site gets a read status (`sites.<domain>.status` in the
 `site_state.py`; `scrape.py` and `health.py` use them, never the words.
 
 "Retried tomorrow" works because a site's text fingerprint is only saved after the AI has read it.
-Deferred and failed sites keep their old deals.
+Deferred and failed sites keep their old deals. A site that is `gone` or `blocked` loses its deals *and* its
+fingerprint, so when it comes back it is read afresh; with the fingerprint kept, a site that returned with the
+same page was `unchanged` and stayed empty for good.
+
+**A read that is only partly there counts as "couldn't read it today"** (`unreachable`: deals kept, no AI call),
+not as a changed page:
+- a page that JavaScript draws, on a day with no browser to draw it (the browser step failed, or the page
+  wouldn't draw): read status `needs a browser, and there was none today` (`READ_NEEDS_BROWSER`). A short plain
+  page that shows its deal words is read as it is.
+- a site read before, whose home page loads but one of its other pages fails in passing (500s, 429, too slow,
+  can't connect): read status `one of its pages didn't load (...)`. A page that is gone (404) is just skipped.
+  If it stays broken for 14 days the site is read with what loads.
 
 **Has the page changed?** The fingerprint (`scrape.fingerprint()`) is of the page's deal lines whatever
 their order. Ordering sites show a "Best sellers" list, every line a price, in a new order on each visit;
@@ -132,6 +143,20 @@ are `ai_error` and retried tomorrow. The health summary lists paused sites; they
 **The AI breaker** (`AIBreaker`) stops AI calls for the rest of the run after 3 AI calls *in a row* failed the
 same way. Unreadable replies count as the same error whatever the reply said (`error_kind()`). A call that
 works starts the count again, so a few odd sites spread through a run can't stop it for everyone.
+
+**Too much text.** The AI gets at most 14,000 characters per site. `scrape.fit()` shares that between the
+site's pages: a short page (the specials page) is sent whole and the long ones (a priced menu on the home
+page) share what is left, cut at the end of a line. Text that fits is joined exactly as before.
+
+**Hand-added deals** (`data/manual_deals.json`, `data/<city>/manual_deals.json`) are checked one by one
+(`scrape.manual_problem()`): days as numbers 0-6 in a list, times as "HH:MM", dates as "YYYY-MM-DD", a place
+to show it. A bad entry is left out and the rest are published; a file that can't be read at all leaves out
+its deals but not the city's. Either way the scrape step ends red, after everything is saved, with the
+entry and what to fix.
+
+**Saving files.** `scrape.write_whole()` writes a temporary file and puts it in place of the old one, so a
+published file is never empty or half-written. The cache (AI answers and the month's AI count) is saved
+before the deals file is built, so a failure while publishing can't throw away paid AI work.
 
 **Limits on reading a site** (`scrape.py`): each download stops after 30 s or 8 MB (a robots.txt is read up to 500 KB, the rest ignored);
 such a page's read status is `too slow` or `too large`. No more pages of a site are opened after 90 s on it.

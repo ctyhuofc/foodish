@@ -240,7 +240,8 @@ def link_websites(rows: list[dict], brand_sites: dict) -> int:
 
 def add_overture(city: cities.City, rows: list[dict]) -> None:
     """Fill remaining gaps from Overture Maps, then share those sites with same-name branches.
-    Optional: if Overture can't be reached (or OVERTURE=0), the city keeps what it has."""
+    Optional: if Overture can't be reached, the websites it gave last time are kept (keep_overture);
+    with OVERTURE=0 it is skipped altogether."""
     if os.environ.get("OVERTURE") == "0":
         return
     try:
@@ -249,7 +250,27 @@ def add_overture(city: cities.City, rows: list[dict]) -> None:
         n += link_websites(rows, load_brand_sites())  # the owner's list still wins over shared sites
         print(f"{city.name}: Overture Maps filled {n} more websites")
     except Exception as e:  # noqa: BLE001
-        print(f"::warning title=Overture skipped for {city.name}::{type(e).__name__}: {str(e)[:200]}")
+        kept = keep_overture(city, rows)
+        print(f"::warning title=Overture skipped for {city.name}::{type(e).__name__}: {str(e)[:200]} "
+              f"({kept} websites found through Overture before were kept)")
+
+
+def keep_overture(city: cities.City, rows: list[dict]) -> int:
+    """Overture couldn't be reached this week. The list is rebuilt from OpenStreetMap every week, so without
+    this every website that only Overture knows would be gone from it, and those restaurants' deals with them
+    (724 deals across the three cities in Dec 2026) until a later week worked. Places that got their website
+    from Overture last time keep it, and it is shared with same-name branches as usual. Returns how many."""
+    try:
+        previous = {r["id"]: r for r in json.loads(city.restaurants.read_text())}
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+    kept = 0
+    for r in rows:
+        old = previous.get(r["id"]) or {}
+        if not r.get("website") and old.get("website") and old.get("website_source") == "overture":
+            r["website"], r["website_source"] = old["website"], "overture"
+            kept += 1
+    return kept + link_websites(rows, load_brand_sites()) if kept else 0
 
 
 KEEP_MISSING_DAYS = 21  # OpenStreetMap can answer with an incomplete list: keep a vanished place this long

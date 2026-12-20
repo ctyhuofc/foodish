@@ -71,6 +71,20 @@ STALE_DAYS = 14  # keep a site's last known deals this long if the site is tempo
 TODAY = dt.date.today().isoformat()
 
 
+def write_whole(path: Path, text: str) -> None:
+    """Save a file so that it is either the old one or the new one, never an empty or half-written one:
+    the text goes to a temporary file next to it, which then takes its place. (Before Dec 2026 the published
+    deals.json was opened, emptied, and only then written: one character that can't be saved left the app
+    reading a 0-byte file.) A character that can't be saved is written as its \\u code instead of stopping the run."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        tmp.write_bytes(text.encode("utf-8", "backslashreplace"))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)  # nothing left behind for "Save updated data" to commit
+
+
 def removed_sites() -> set[str]:
     """Domains in data/removed.json: never fetched, and their deals are cleared on the next run."""
     try:
@@ -246,8 +260,19 @@ def _guess_encoding(body):
     return chardet.detect(body)["encoding"] if chardet else None
 
 
+# The encodings web pages are really written in. A page names its own encoding, and Python knows some that
+# aren't for text at all: "punycode" takes hours on a big page, "unicode_escape" lets a page slip in characters
+# that can't be saved to a file. Any other name is ignored and the encoding is guessed from the bytes.
+TEXT_ENCODING = re.compile(
+    r"utf[-_]?(?:8|16|32)(?:[-_]?(?:le|be|sig))?|(?:us[-_]?)?ascii|latin[-_]?1|iso[-_]?8859[-_]?\d{1,2}|(?:windows|cp)[-_]?125\d"
+    r"|cp(?:437|850|866|932|936|949|950)|big5(?:[-_]?hkscs)?|gbk|gb2312|gb18030|shift[-_]?jis|sjis|euc[-_]?(?:jp|kr)"
+    r"|iso[-_]?2022[-_]?(?:jp|kr)|koi8[-_]?[ru]|mac[-_]?roman|tis[-_]?620", re.I)
+
+
 def as_text(body, encoding):
     """Bytes -> text, the way requests' r.text does it (guess the encoding if none is given)."""
+    if encoding and not TEXT_ENCODING.fullmatch(str(encoding).strip()):
+        encoding = None
     try:
         return str(body, encoding or _guess_encoding(body) or "utf-8", errors="replace")
     except (LookupError, TypeError):
@@ -513,7 +538,10 @@ def render_js(url):
 # within a few lines by two or more prices (with or without a $), marks a possible deal, and the whole menu
 # section under it goes to the AI, which decides whether it really is one. Opening hours ("Open daily 11-10",
 # "Kitchen hours") are not deal windows.
-_T = r"\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?"
+# The space before "pm" is inside the optional part on purpose. As "\d…\s*(?:pm)?" followed by "\s*", the two
+# "\s*" in a row made a long run of spaces after a number take time that grows with its square: one page with
+# "5" and 40,000 spaces held up every site for 38 seconds, and a full-size page would outlast the whole run.
+_T = r"\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]\.?m\.?)?"
 TIME_WINDOW = re.compile(rf"(?<![\d$.,/-])({_T})\s*(?:-|–|—|to|until|till)\s*({_T}|close|closing)(?![\d%/-])", re.I)
 DAY_WORD = re.compile(r"\b(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|\bdaily\b|\bweekdays?\b|\bevery ?day\b", re.I)
 NOT_A_DEAL_WINDOW = re.compile(r"\b(?:open|opening|hours|closed|kitchen|delivery|pick-?up|take-?out|reservations?|"
@@ -522,6 +550,16 @@ PRICE = re.compile(r"\$\s?\d{1,3}(?:\.\d{2})?|(?<![\d.:/$-])\b\d{1,2}(?:\.\d{2})
                    r"min|hr|hour|people|pcs?\b|pieces?|piece|guests|years?|st\b|nd\b|rd\b|th\b|ave|street|floor|to\b|until|till))", re.I)
 WINDOW_LOOKAHEAD = 15   # how many lines under a window to look for prices
 WINDOW_KEEP = 30        # how many lines under a window go to the AI (a full happy-hour menu)
+
+
+LONG_LINE = 400  # a line longer than this is a paragraph, not a line of a menu: the window search skips it
+
+
+def _menu_line(line) -> str:
+    """A line as the window search sees it: runs of spaces squeezed to one, and nothing for a line too long
+    to be a menu line. Belt and braces with _T above: no pattern here ever meets a long run of spaces."""
+    line = re.sub(r"\s{2,}", " ", line)
+    return line if len(line) <= LONG_LINE else ""
 
 
 def _is_deal_window(lines, i) -> bool:
@@ -570,8 +608,9 @@ def deal_windows(lines) -> list[tuple[int, int]]:
     """(first, end) line ranges to send to the AI: a deal window and the menu section under it, when two or more
     prices follow within WINDOW_LOOKAHEAD lines (the window's own line doesn't count: "3-6" isn't a price)."""
     out = []
+    lines = [_menu_line(x) for x in lines]
     for i in range(len(lines)):
-        if not _is_deal_window(lines, i):
+        if not lines[i] or not _is_deal_window(lines, i):
             continue
         below = lines[i + 1: i + 1 + WINDOW_LOOKAHEAD]
         if sum(len(PRICE.findall(x)) for x in below if not TIME_WINDOW.search(x)) >= 2:
@@ -592,22 +631,33 @@ def visible_text(html):
     return re.sub(r"\n{2,}", "\n", text)
 
 
+def _own_part(url) -> str:
+    """A link without the site's name: '/specials?day=wed'. Deal words are looked for in this and in the
+    link's text. With the name included, every link on wingplace.ca or eastbrewing.ca ("wing", "brewing"
+    has "wing" in it) looked like a deal page, and ordinary menu PDFs crowded the real specials out."""
+    p = urlparse(url)
+    return p.path + ("?" + p.query if p.query else "")
+
+
 def candidate_links(html, base):
     soup = BeautifulSoup(html, "html.parser")
     out, menus = [], []
     for a in soup.find_all("a", href=True):
-        href = urljoin(base, a["href"].split("#")[0])
-        if domain(href) != domain(base) or not href.startswith("http"):
+        try:
+            href = urljoin(base, a["href"].split("#")[0])
+            if domain(href) != domain(base) or not href.startswith("http"):
+                continue
+            if re.search(r"\.(pdf|jpg|jpeg|png|zip)$", urlparse(href).path, re.I):
+                continue
+        except ValueError:  # a link that isn't an address at all (http://[oops): skip it, keep the site
             continue
-        if re.search(r"\.(pdf|jpg|jpeg|png|zip)$", urlparse(href).path, re.I):
-            continue
-        label = (a.get_text(" ", strip=True) + " " + href)
+        label = a.get_text(" ", strip=True) + " " + _own_part(href)
         if DEAL_LINK.search(label) and href not in out:
             out.append(href)
         elif MENU_LINK.search(label) and href not in menus:
             menus.append(href)
     # prefer the most deal-like links; a menu page only fills a slot that is left over
-    out.sort(key=lambda h: (0 if re.search(r"special|deal|happy|aperiti|hour", h, re.I) else 1, len(h)))
+    out.sort(key=lambda h: (0 if re.search(r"special|deal|happy|aperiti|hour", _own_part(h), re.I) else 1, len(h)))
     menus.sort(key=len)
     return (out + [m for m in menus if m not in out])[: MAX_PAGES_PER_SITE - 1]
 
@@ -619,14 +669,37 @@ def pdf_links(html, base) -> list[str]:
     soup = BeautifulSoup(html, "html.parser")
     out = []
     for a in soup.find_all("a", href=True):
-        href = urljoin(base, a["href"].split("#")[0])
-        if not href.startswith("http") or not re.search(r"\.pdf$", urlparse(href).path, re.I):
+        try:
+            href = urljoin(base, a["href"].split("#")[0])
+            if not href.startswith("http") or not re.search(r"\.pdf$", urlparse(href).path, re.I):
+                continue
+        except ValueError:
             continue
-        label = a.get_text(" ", strip=True) + " " + (a.get("title") or "") + " " + href
+        label = a.get_text(" ", strip=True) + " " + (a.get("title") or "") + " " + _own_part(href)
         if DEAL_LINK.search(label) and href not in out:
             out.append(href)
-    out.sort(key=lambda h: (0 if re.search(r"happy|aperiti|hour|special|deal", h, re.I) else 1, len(h)))
+    out.sort(key=lambda h: (0 if re.search(r"happy|aperiti|hour|special|deal", _own_part(h), re.I) else 1, len(h)))
     return out
+
+
+def fit(blocks: list[str], limit: int) -> str:
+    """The pages' deal text, joined, in at most `limit` characters, shared fairly. A page that needs less
+    than an equal share gets all of its text, and what it leaves over goes to the longer ones, which are cut
+    at the end of a line. (Before Dec 2026 the joined text was simply cut at the limit. The home page comes
+    first, so a long priced menu there used up everything and the specials page never reached the AI:
+    257 sites on 20 Dec 2026.)"""
+    room = limit - 2 * (len(blocks) - 1)  # the blank lines between pages
+    share, left = {}, room
+    for n, i in enumerate(sorted(range(len(blocks)), key=lambda i: len(blocks[i]))):
+        share[i] = min(len(blocks[i]), max(0, left) // (len(blocks) - n))
+        left -= share[i]
+    out = []
+    for i, b in enumerate(blocks):
+        if share[i] < len(b):
+            cut = b.rfind("\n", 0, share[i] + 1)
+            b = b[:cut] if cut > share[i] // 2 else b[:share[i]]
+        out.append(b)
+    return "\n\n".join(x for x in out if x)[:limit]
 
 
 _read = {}  # site url -> (text, facts): a chain with branches in two cities is fetched once per run
@@ -644,6 +717,13 @@ def read_site_once(site, info):
 _full_text = {}  # site url -> all visible text read this run (for confirmed_site; never saved)
 
 
+def passing_trouble(reason) -> bool:
+    """True if a page failed in a way that usually passes by tomorrow: the server had a problem (500s), was
+    busy (429), too slow, or couldn't be reached. A page that is gone (404) or not allowed is not that."""
+    reason = str(reason or "")
+    return bool(re.match(r"HTTP (5\d\d|429)$", reason)) or reason in ("timeout", TOO_SLOW, CANT_CONNECT)
+
+
 def read_site(site, info, clock=time.monotonic):
     started = clock()
     home = get(site)
@@ -656,7 +736,14 @@ def read_site(site, info, clock=time.monotonic):
             home = get(site)
     if home and len(visible_text(home)) < 300:
         info["js_page"] = True
-        home = render_js(site) or home
+        drawn = render_js(site)
+        if drawn is None and not looks_like_deal(visible_text(home)):
+            # A page that JavaScript draws, and no browser to draw it today (the browser didn't install, or
+            # this page wouldn't draw). Its empty shell used to be read as "no deals" and wiped the site's
+            # saved deals for a day; now the site just couldn't be read today, and its deals are kept.
+            info["status"] = ss.READ_NEEDS_BROWSER
+            return None
+        home = drawn or home
     if not home:
         info["status"] = REASONS.get(site, "unknown error")
         return None
@@ -674,6 +761,8 @@ def read_site(site, info, clock=time.monotonic):
             pages.append((link, visible_text(html)))
             _full_text[site] = (_full_text.get(site, "") + "\n" + pages[-1][1])[:400_000]
             pdfs += [p for p in pdf_links(html, link) if p not in pdfs]
+        elif passing_trouble(REASONS.get(link)):
+            info["partial"] = REASONS[link]  # one of its pages didn't load today (see run_city)
         time.sleep(0.5)  # be polite
     # deal-looking PDF menus (aperitivo, happy hour): a PDF is short and about the deal, so all of its text
     # goes to the AI (first, so the overall limit can't cut it off), not just the lines near a price
@@ -687,6 +776,8 @@ def read_site(site, info, clock=time.monotonic):
             info["pdfs"] = info.get("pdfs", 0) + 1
             blocks.append(f"### PAGE: {link}\n" + text[:6000])
             _full_text[site] = (_full_text.get(site, "") + "\n" + text)[:400_000]
+        elif passing_trouble(REASONS.get(link)):
+            info["partial"] = REASONS[link]
         time.sleep(0.5)
     # keep only the deal-relevant chunks of each page, plus the whole menu section under a deal window
     for url, text in pages:
@@ -701,7 +792,7 @@ def read_site(site, info, clock=time.monotonic):
             blocks.append(f"### PAGE: {url}\n" + "\n".join(lines[i] for i in sorted(keep)))
     info["pages"] = len(pages)
     info["deal_chars"] = sum(len(b) for b in blocks)
-    return "\n\n".join(blocks)[:MAX_CHARS]
+    return fit(blocks, MAX_CHARS)
 
 
 # ---------------- main ----------------
@@ -826,10 +917,16 @@ def clean_applies_to(v):
     return names[:MAX_PLACES] or "all"
 
 
+def _printable(v):
+    """Text from the AI without characters that can't be shown or saved (half of an emoji, control codes)."""
+    return re.sub(r"[\ud800-\udfff\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", v) if isinstance(v, str) else v
+
+
 def clean_deal(d, site_url, page_text=None, today=None):
     """Check and tidy one deal from the AI; None drops it. With page_text (what the AI read), a deal is
     also dropped if its price or its quote isn't on the page: the AI made it up or misread it.
     `today` is the date on the city's clock (default: the runner's date)."""
+    d = {k: [_printable(x) for x in v] if isinstance(v, list) else _printable(v) for k, v in d.items()}
     title = (d.get("title") or "").strip()
     if not title or len(title) > 90:
         return None
@@ -1156,6 +1253,87 @@ def site_deals(sites: dict, cache: dict, city_today: str, places: list[str]):
     return deals, elsewhere, not_ours
 
 
+# ---- deals added by hand ----
+# data/manual_deals.json (and data/<city>/manual_deals.json) is edited by hand, and everything in it used to be
+# published as written. One slip ("days": "Wed" instead of [3]) blanked the city's whole list in the app, or
+# stopped every alert; a stray comma stopped the city's refresh after the AI had been paid. Now each entry is
+# checked, a bad one is left out (the rest are published), and the run turns red with what to fix.
+MANUAL_PROBLEMS = []  # what is wrong in hand-edited files this run, in plain words (see main)
+
+
+def manual_problem(m) -> str | None:
+    """What is wrong with one hand-added deal, in words its author can act on; None if it is fine."""
+    if not isinstance(m, dict):
+        return "it isn't an entry in { curly brackets }"
+    text = lambda k: m.get(k) is None or isinstance(m[k], str)  # noqa: E731
+    if not isinstance(m.get("id"), str) or not m["id"].strip():
+        return 'it needs an "id": a short name of your own in quotes, like "joes-wing-wed"'
+    if not isinstance(m.get("title"), str) or not m["title"].strip():
+        return 'it needs a "title" in quotes'
+    days = m.get("days")
+    if days is not None and not (isinstance(days, list) and all(type(x) is int and 0 <= x <= 6 for x in days)):
+        return '"days" must be a list of numbers from 0 (Sunday) to 6 (Saturday), like [3] or [1, 2, 3, 4, 5]'
+    for k in ("start", "end"):
+        if m.get(k) is not None and not (isinstance(m[k], str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", m[k])):
+            return f'"{k}" must be a time in quotes like "17:00" (24-hour), or null'
+    for k in ("valid_from", "valid_until"):
+        if m.get(k) is not None:
+            try:
+                ok = isinstance(m[k], str) and bool(_date(m[k])) and bool(dt.date.fromisoformat(m[k]))
+            except ValueError:
+                ok = False
+            if not ok:
+                return f'"{k}" must be a date in quotes like "2027-01-31", or null'
+    for k in ("description", "price", "price_unit", "source_url", "website", "brand", "restaurant", "verified_at"):
+        if not text(k):
+            return f'"{k}" must be text in quotes, or null'
+    for k in ("categories", "restaurant_ids"):
+        if m.get(k) is not None and not (isinstance(m[k], list) and all(isinstance(x, str) for x in m[k])):
+            return f'"{k}" must be a list of words in quotes, like ["wings"]'
+    locations = m.get("locations")
+    if locations is not None:
+        number = lambda v: type(v) in (int, float)  # noqa: E731
+        if not (isinstance(locations, list) and all(isinstance(x, dict) and number(x.get("lat")) and number(x.get("lng"))
+                                                    and (x.get("address") is None or isinstance(x["address"], str)) for x in locations)):
+            return '"locations" must be a list like [{"lat": 53.54, "lng": -113.49, "address": "10123 Jasper Ave"}]'
+        if locations and not (isinstance(m.get("restaurant"), str) and m["restaurant"].strip()):
+            return 'with "locations" it also needs "restaurant": the restaurant\'s name in quotes'
+    if not (m.get("restaurant_ids") or m.get("brand") or locations):
+        return 'it needs "brand", "restaurant_ids" or "locations" to say where the deal is'
+    return None
+
+
+def manual_deals(city) -> list[dict]:
+    """The city's hand-added deals that can be published. What is wrong with the others goes to MANUAL_PROBLEMS
+    and into the run's log; a file that can't be read at all gives none (and says where the slip is)."""
+    path = city.manual_deals
+    if not path.exists():
+        return []
+    name = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+    try:
+        raw = json.loads(path.read_text())
+        if not isinstance(raw, list):
+            raise ValueError("the file must be one list in [ square brackets ]")
+    except (OSError, ValueError) as e:
+        problems = [f"{name} can't be read, so none of its deals are shown until it is fixed: {e}. "
+                    "A missing or extra comma, quote or bracket is the usual cause."]
+        raw = []
+    else:
+        problems = []
+    good = []
+    for n, m in enumerate(raw, 1):
+        why = manual_problem(m)
+        if why:
+            which = f'"{m.get("id") or m.get("title")}"' if isinstance(m, dict) and (m.get("id") or m.get("title")) else f"number {n}"
+            problems.append(f"{name}: deal {which} is left out until it is fixed: {why}.")
+        else:
+            good.append(m)
+    for p in problems:
+        print(f"::error title=Hand-added deal needs fixing::{p}")
+    MANUAL_PROBLEMS.extend(problems)
+    return good
+
+
 # ---- has the page changed? ----
 def fingerprint(text: str) -> str:
     """What a site's deal text is compared by from day to day. The same lines in another order give the same
@@ -1246,6 +1424,14 @@ def run_city(city, args):
     stale_before = (dt.date.today() - dt.timedelta(days=STALE_DAYS)).isoformat()
     for k in keys:
         text, entry = texts[k], cache.get(k, {})
+        if text is not None and report[k].get("partial") and entry.get("hash") and entry.get("ok_at", "") >= stale_before:
+            # The home page loaded but one of the site's other pages didn't (its specials page answered 503).
+            # Reading only what loaded would look like a change, cost an AI call and drop the deals on the
+            # missing page, and the same again tomorrow when the page is back. So for a site read before,
+            # today counts as "couldn't read it": its deals are kept. If the page stays broken for
+            # STALE_DAYS, the site is read as it is.
+            report[k]["status"] = f"one of its pages didn't load ({report[k]['partial']})"
+            text = None
         h = fingerprint(text) if text is not None else None
         if h:
             keep_fingerprint(entry, text, h)
@@ -1259,7 +1445,10 @@ def run_city(city, args):
         if text is None:
             failed += 1
             if step.action == ss.CLEAR:
-                entry["deals"] = []  # site gone too long: drop its deals
+                # site gone too long, or it said no: drop its deals, and forget its fingerprint. With the
+                # fingerprint kept, a site that came back with the same page was "unchanged" and stayed empty.
+                entry["deals"] = []
+                entry.pop("hash", None)
         else:
             entry["ok_at"] = TODAY
             if step.action == ss.REUSE:
@@ -1322,10 +1511,12 @@ def run_city(city, args):
     print("Readable sites:", ", ".join(f"{n}× {s}" for s, n in results.most_common(8)))
     outcomes = collections.Counter(v.get("outcome") for v in report.values())
     print("Outcomes:", ", ".join(f"{n}× {o}" for o, n in outcomes.most_common()))
-    city.report.parent.mkdir(parents=True, exist_ok=True)
-    city.report.write_text(json.dumps(
+    write_whole(city.report, json.dumps(
         {"date": TODAY, "city": city.id, "ai_calls": calls, "ai_stopped": ai_stopped, "status_counts": dict(status),
          "outcome_counts": {o: outcomes.get(o, 0) for o in ss.OUTCOMES}, "sites": report}, indent=1, ensure_ascii=False))
+    # Saved here, before publishing: today's AI answers and the month's count are paid for, so nothing that
+    # goes wrong below (a typo in a hand-edited file once did) may throw them away.
+    write_whole(city.cache, json.dumps(cache, ensure_ascii=False, indent=0))
     dropped = sum(v.get("dropped", 0) for v in report.values())
     print(f"AI calls this run: {calls} · sites with new content: {changed} · unreachable: {failed}"
           f" · AI deals dropped by checks (price or quote not on the page, unreadable days): {dropped}")
@@ -1335,27 +1526,26 @@ def run_city(city, args):
     deals, dropped_elsewhere, dropped_not_ours = site_deals(sites, cache, city_today, places)
     used = {i for d in deals for i in d["restaurant_ids"]}
 
-    if city.manual_deals.exists():
-        for m in json.loads(city.manual_deals.read_text()):
-            if m.get("valid_until") and m["valid_until"] < city_today:
-                continue
-            ids = m.get("restaurant_ids") or [
-                r["id"] for r in restaurants
-                if (m.get("brand") and (r.get("brand") or r["name"]).lower().startswith(m["brand"].lower()))
-            ]
-            ids = [i for i in ids if i in by_id] or []
-            if ids:
-                deals.append({**{k2: v for k2, v in m.items() if k2 not in ("locations", "brand", "restaurant")}, "restaurant_ids": ids})
-                used.update(ids)
-            elif m.get("locations"):  # places not (yet) matched in OSM: carry their own coordinates
-                rids = []
-                for n, loc in enumerate(m["locations"]):
-                    rid = f"manual-{m['id']}-{n}"
-                    by_id[rid] = {"id": rid, "name": m["restaurant"], "lat": loc["lat"], "lng": loc["lng"],
-                                  "address": loc.get("address", ""), "website": m.get("website")}
-                    rids.append(rid)
-                deals.append({**{k2: v for k2, v in m.items() if k2 not in ("locations", "brand", "restaurant")}, "restaurant_ids": rids})
-                used.update(rids)
+    for m in manual_deals(city):
+        if m.get("valid_until") and m["valid_until"] < city_today:
+            continue
+        ids = m.get("restaurant_ids") or [
+            r["id"] for r in restaurants
+            if (m.get("brand") and (r.get("brand") or r["name"]).lower().startswith(m["brand"].lower()))
+        ]
+        ids = [i for i in ids if i in by_id] or []
+        if ids:
+            deals.append({**{k2: v for k2, v in m.items() if k2 not in ("locations", "brand", "restaurant")}, "restaurant_ids": ids})
+            used.update(ids)
+        elif m.get("locations"):  # places not (yet) matched in OSM: carry their own coordinates
+            rids = []
+            for n, loc in enumerate(m["locations"]):
+                rid = f"manual-{m['id']}-{n}"
+                by_id[rid] = {"id": rid, "name": m["restaurant"], "lat": loc["lat"], "lng": loc["lng"],
+                              "address": loc.get("address", ""), "website": m.get("website")}
+                rids.append(rid)
+            deals.append({**{k2: v for k2, v in m.items() if k2 not in ("locations", "brand", "restaurant")}, "restaurant_ids": rids})
+            used.update(rids)
 
     pub_restaurants = [{k2: by_id[i].get(k2) for k2 in ("id", "name", "lat", "lng", "address", "website")} for i in sorted(used)]
     out = {"generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "city": city.name,
@@ -1370,11 +1560,9 @@ def run_city(city, args):
                           "Overture Maps Foundation (CDLA-Permissive-2.0 / Apache-2.0, overturemaps.org). "
                           "Deals from each restaurant's own website.",
            "restaurants": pub_restaurants, "deals": deals}
-    city.deals.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
-    city.site_copy.parent.mkdir(parents=True, exist_ok=True)
-    city.site_copy.write_text(city.deals.read_text())
-    city.cache.parent.mkdir(parents=True, exist_ok=True)
-    city.cache.write_text(json.dumps(cache, ensure_ascii=False, indent=0))
+    published = json.dumps(out, ensure_ascii=False, separators=(",", ":"))
+    write_whole(city.deals, published)
+    write_whole(city.site_copy, published)
     print(f"Published {len(deals)} deals at {len(pub_restaurants)} locations -> {city.deals}"
           f" ({dropped_elsewhere} left out: only at branches outside {city.name};"
           f" {dropped_not_ours} left out: for another restaurant on the same website)")
@@ -1399,8 +1587,11 @@ def main():
         except Exception as e:  # noqa: BLE001  one city failing must not stop the others
             print(f"::error title=Deal refresh failed for {city.name}::{type(e).__name__}: {e}")
             failed.append(city.name)
-    if failed:
-        sys.exit(f"Deal refresh failed for: {', '.join(failed)}")
+    problems = ([f"Deal refresh failed for: {', '.join(failed)}."] if failed else []) + \
+               ([f"Deals were published, but {len(MANUAL_PROBLEMS)} problem(s) in the hand-added deals need fixing "
+                 "(see the errors above)."] if MANUAL_PROBLEMS else [])
+    if problems:
+        sys.exit(" ".join(problems))
 
 
 if __name__ == "__main__":
