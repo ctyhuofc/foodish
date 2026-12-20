@@ -3,9 +3,11 @@
 
 Why it's cheap:
   * One visit per *website*, not per location — a chain like Boston Pizza is read once and
-    the deals are applied to every branch in that city.
+    the deals are applied to every branch in that city. (Different restaurants that share one website,
+    like a restaurant group's, are each read on their own page: see group_sites.)
   * Change detection — each site's text is fingerprinted. If nothing changed since yesterday
     (true for most "Wing Wednesday"-type deals), the saved deals are reused and no AI call is made.
+    The same lines in another order are not a change (see fingerprint).
   * Keyword pre-filter — pages with no price/deal words never reach the AI.
   * Hard caps — MAX_LLM_CALLS per run and MONTHLY_LLM_CALLS per month.
 
@@ -15,6 +17,7 @@ Usage:  python pipeline/scrape.py                      (every city; needs LLM_AP
 """
 import argparse
 import concurrent.futures as cf
+import contextlib
 import datetime as dt
 import hashlib
 import ipaddress
@@ -874,15 +877,56 @@ def clean_categories(raw) -> list[str]:
     return list(dict.fromkeys(c for c in tags if c in llm.CATEGORIES))[:4]
 
 
-def match_branches(applies_to, branches):
+# "10550 82 Ave NW" and "10550 Whyte Avenue NW" are one place; so are "Queen West" and "869 Queen Street West".
+_ADDRESS_WORDS = {"st": "street", "ave": "avenue", "av": "avenue", "rd": "road", "blvd": "boulevard", "dr": "drive",
+                  "hwy": "highway", "cres": "crescent", "pkwy": "parkway", "w": "west", "e": "east", "n": "north", "s": "south"}
+
+
+def _place_words(text) -> set[str]:
+    return {_ADDRESS_WORDS.get(w, w) for w in re.findall(r"[a-z0-9]+", _unaccent(str(text or "").lower()).replace("'", ""))}
+
+
+def _street_number(text):
+    m = re.match(r"\s*#?(\d{2,6})[a-z]?\b", str(text or "").lower())
+    return m.group(1) if m else None
+
+
+def place_matches(named, branch) -> bool:
+    """True if `named` (a branch name or address the AI gave in "applies_to") is this branch: its words are in
+    the branch's name or address, or the address is in it, or both start with the same street number."""
+    named = str(named)
+    address = branch.get("address") or ""
+    hay = f"{branch['name']} {address}".lower()
+    if named.lower() in hay or (address and address.lower() in named.lower()):
+        return True
+    number = _street_number(named)
+    if number and number == _street_number(address):
+        return True
+    words = _place_words(named)  # "104 St" is a street in Edmonton, not a house number: its words still count
+    return bool(words) and words <= _place_words(hay)
+
+
+def named_outside(named, allowed=()) -> bool:
+    """True if a place the AI named is a town outside this city's area: "Brampton", or an address with the
+    town as one of its parts ("6225 200 St, Langley, BC"). "Victoria Drive" is a street, not Victoria."""
+    parts = {p.strip().lower() for p in str(named).split(",")}
+    ok = {a.lower() for a in allowed}
+    return any(p in OTHER_LOWER and p not in ok for p in parts) and not parts & ok
+
+
+def match_branches(applies_to, branches, allowed=()):
+    """The branches a deal is for. "all" (or nothing usable) means every branch. A list of names or addresses
+    means the branches it matches (place_matches). If it matches none: every named place is a town outside
+    this city's area -> no branch (the deal isn't for this city); otherwise every branch, because a
+    neighbourhood name we can't place ("Midtown") still means a branch here has the deal."""
     if applies_to in (None, "all") or not isinstance(applies_to, list):
         return [b["id"] for b in branches]
-    hits = []
-    for b in branches:
-        hay = f"{b['name']} {b.get('address') or ''}".lower()
-        if any(str(a).lower() in hay or (b.get("address") and b["address"].lower() in str(a).lower()) for a in applies_to):
-            hits.append(b["id"])
-    return hits or [b["id"] for b in branches]
+    hits = [b["id"] for b in branches if any(place_matches(a, b) for a in applies_to)]
+    if hits:
+        return hits
+    if applies_to and all(named_outside(a, allowed) for a in applies_to):
+        return []
+    return [b["id"] for b in branches]
 
 
 def place_words(city) -> list[str]:
@@ -920,17 +964,217 @@ NAME_FILLER = {"restaurant", "restaurants", "bar", "grill", "cafe", "café", "ki
                "food", "foods", "coffee", "tea", "shop", "co", "ltd", "inc", "of", "on", "at", "in", "de", "la", "le"}
 
 
+def _unaccent(text: str) -> str:
+    """'café crêpe' -> 'cafe crepe'."""
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+
+
+def name_words(name: str) -> list[str]:
+    """The distinctive words of a restaurant's name: ['liberty'] for 'Liberty Pizza', [] when every word is generic."""
+    plain = _unaccent((name or "").lower())
+    return [w for w in re.findall(r"[a-z0-9]+", plain.replace("'", "").replace("\u2019", "")) if w not in NAME_FILLER and len(w) >= 3]
+
+
 def names_on_page(name: str, low: str) -> bool:
     """True if the page mentions the restaurant: every distinctive word of its name (up to three),
     e.g. 'liberty' for 'Liberty Pizza', or the whole name squashed together when every word is generic."""
-    import unicodedata
-    plain = "".join(c for c in unicodedata.normalize("NFKD", name.lower()) if not unicodedata.combining(c))
+    plain = _unaccent(name.lower())
     words = [w for w in re.findall(r"[a-z0-9]+", plain.replace("'", "")) if w not in NAME_FILLER and len(w) >= 3]
-    page = "".join(c for c in unicodedata.normalize("NFKD", low) if not unicodedata.combining(c)).replace("'", "")
+    page = _unaccent(low).replace("'", "")
     if words:
         return all(re.search(rf"\b{re.escape(w)}", page) for w in words[:3])
     squashed = re.sub(r"[^a-z0-9]", "", plain)
     return bool(squashed) and squashed in re.sub(r"[^a-z0-9]", "", page)
+
+
+# ---- one website, several restaurants ----
+# A restaurant group (glowbalgroup.com: Coast, Glowbal, Italian Kitchen), an airport or a campus lists many
+# different restaurants on one website. Reading it once and giving every one of them the first restaurant's
+# deals put Coast's lobster night on Glowbal's page (found Dec 2026). So the places on one website are sorted
+# into businesses by name, each business is read on its own page, and a deal that names one of the
+# businesses goes to that one only. A chain (same name or brand everywhere) is still one read.
+def _name_key(name) -> str:
+    return re.sub(r"[^a-z0-9]", "", _unaccent((name or "").lower().replace("&", "and")))
+
+
+def same_business(a: dict, b: dict) -> bool:
+    """Two places on one website are the same business: same brand, the same name (or one name starts with
+    the other: 'Oretta' and 'Oretta Midtown'), or the same first two distinctive words."""
+    ka, kb, ba, bb = _name_key(a.get("name")), _name_key(b.get("name")), _name_key(a.get("brand")), _name_key(b.get("brand"))
+    if (ba and ba == bb) or ka == kb:
+        return True
+    if any(len(x) >= 4 and y.startswith(x) for x, y in ((ka, kb), (kb, ka), (ba, kb), (bb, ka))):
+        return True
+    wa, wb = name_words(a.get("name")), name_words(b.get("name"))
+    return bool(wa) and wa[:2] == wb[:2]
+
+
+def _page_key(url) -> str:
+    p = urlparse(url)
+    return f"{p.netloc.lower().removeprefix('www.')}{p.path.rstrip('/')}?{p.query}"
+
+
+def _clusters(items: list, together) -> list[list]:
+    """Sort items into groups: two items are in one group if together(a, b), directly or through others."""
+    groups = []
+    for item in items:
+        hit = [g for g in groups if any(together(item, other) for other in g)]
+        if not hit:
+            groups.append([item])
+            continue
+        hit[0].append(item)
+        for g in hit[1:]:
+            hit[0].extend(g)
+            groups.remove(g)
+    return groups
+
+
+def group_sites(restaurants: list[dict]) -> dict:
+    """The websites to read, and the places each one's deals go to:  key -> {"url", "branches", ...}.
+    A website with one business (the usual case, chains included) is filed under its domain, as always.
+    A website shared by different businesses gets one entry per business, filed under "domain+name"
+    (businesses that list the very same page stay together: there is nothing to tell them apart by).
+    Those entries also carry "domain", "businesses" (every business on that website, for names_business())
+    and "everyone" (every place on it: a deal that gives another one's address still goes to that one)."""
+    by_domain = {}
+    for r in restaurants:
+        if r.get("website"):
+            by_domain.setdefault(domain(r["website"]), []).append(r)
+    sites = {}
+    for dom, branches in by_domain.items():
+        businesses = _clusters(branches, same_business)
+        if len(businesses) == 1:
+            sites[dom] = {"url": branches[0]["website"], "branches": branches}
+            continue
+        shared = [{"names": sorted({b["name"] for b in bs}), "ids": {b["id"] for b in bs}} for bs in businesses]
+        groups = _clusters(branches, lambda a, b: _page_key(a["website"]) == _page_key(b["website"]) or same_business(a, b))
+        if len(groups) == 1:
+            sites[dom] = {"url": branches[0]["website"], "branches": branches, "businesses": shared, "everyone": branches}
+            continue
+        for g in groups:
+            slug = (min(_name_key(b["name"]) for b in g) or "place")[:40]
+            key, n = f"{dom}+{slug}", 1
+            while key in sites:
+                n += 1
+                key = f"{dom}+{slug}-{n}"
+            sites[key] = {"url": g[0]["website"], "branches": g, "businesses": shared, "everyone": branches, "domain": dom}
+            if g[0] is branches[0]:
+                sites[key]["was"] = dom  # the page read under the plain domain until now: its saved deals move here
+    return sites
+
+
+NAMES_A_PLACE = r"(?:\b[Aa]t|@|\b[Vv]isit)\s+(?:[Tt]he\s+|[Oo]ur\s+)?"  # then the name, with its capital letter
+
+
+def names_business(deal: dict, names: list[str]) -> bool:
+    """True if a deal says it is for this business (any of its names): 'two courses for $35 at Boccone', or a
+    link to its own page (/coast/lobster.pdf for 'Coast Restaurant'). One common word isn't enough: 'West
+    Coast oysters' and 'oysters from the coast' don't name Coast, so the first word of a name only counts
+    after "at" (with its capital letter: 'at Coast'), or as a word of the link."""
+    places = [a for a in deal.get("applies_to") or [] if isinstance(a, str)] if isinstance(deal.get("applies_to"), list) else []
+    cased = _unaccent(" . ".join([deal.get("title") or "", deal.get("description") or "", *places])).replace("'", "").replace("\u2019", "")
+    text = cased.lower()
+    try:
+        path = _unaccent(urlparse(deal.get("source_url") or "").path.lower())
+    except ValueError:
+        path = ""
+    path_words, path_squashed = set(re.findall(r"[a-z0-9]+", path)), re.sub(r"[^a-z0-9]", "", path)
+    for name in names:
+        words = name_words(name)[:3]
+        if not words:
+            squashed = _name_key(name)
+            if squashed and squashed in re.sub(r"[^a-z0-9]", "", text):
+                return True
+            continue
+        if len(words) >= 2 and all(re.search(rf"\b{re.escape(w)}", text) for w in words):
+            return True
+        if re.search(NAMES_A_PLACE + re.escape(words[0].capitalize()) + r"\b", cased) or \
+                re.search(NAMES_A_PLACE + re.escape(words[0].upper()) + r"\b", cased):
+            return True
+        if words[0] in path_words or (len(words) >= 2 and "".join(words) in path_squashed):
+            return True
+    return False
+
+
+def branches_for(deal: dict, info: dict, allowed=()) -> list[str]:
+    """The places one saved deal is published at.
+      1. It gives the name or address of places on this website ("applies_to"): those places, whichever of
+         the website's businesses they belong to.
+      2. On a website shared by different businesses, it names some of them: their places only (none of
+         them read from this page: nowhere).
+      3. Otherwise match_branches(): every place this page is for, or none if it is only for other towns."""
+    applies_to = deal.get("applies_to")
+    if isinstance(applies_to, list):
+        hits = [b["id"] for b in info.get("everyone") or info["branches"] if any(place_matches(a, b) for a in applies_to)]
+        if hits:
+            return hits
+    branches = info["branches"]
+    if info.get("businesses"):
+        named = [b["ids"] for b in info["businesses"] if names_business(deal, b["names"])]
+        if named:
+            ids = set().union(*named)
+            branches = [b for b in branches if b["id"] in ids]
+            if not branches:
+                return []
+    return match_branches(deal.get("applies_to"), branches, allowed)
+
+
+def site_deals(sites: dict, cache: dict, city_today: str, places: list[str]):
+    """The deals to publish from the websites' saved entries -> (deals, how many were left out as only
+    outside this city, how many as another business's on a shared website). Two saved deals of one website
+    that read the same (same title, days, hours and price: 'Aperitivo' found once per branch page) are
+    published once, at the places of both; so are two read from different pages of a shared website that
+    land on the same place."""
+    deals, elsewhere, not_ours = [], 0, 0
+    said = {}  # website -> what a deal says -> the published deals that already say it
+    for k, info in sites.items():
+        first = said.setdefault(info.get("domain") or k, {})
+        for i, d in enumerate(cache.get(k, {}).get("deals", [])):
+            if not ds.is_live(d, city_today):
+                continue  # its valid_until has passed since the AI read it
+            if limited_elsewhere(d, places):
+                elsewhere += 1
+                continue  # only at branches outside this city ("at our Brampton or Milton locations")
+            named_places = isinstance(d.get("applies_to"), list)
+            ids = branches_for(d, info, places)
+            if not ids:
+                if named_places and match_branches(d.get("applies_to"), info["branches"], places) == []:
+                    elsewhere += 1
+                else:
+                    not_ours += 1
+                continue
+            says = json.dumps([(d.get("title") or "").strip().lower(), d.get("days"), d.get("start"), d.get("end"), d.get("price")])
+            twin = next((p for key, p in first.get(says, []) if key == k or set(ids) & set(p["restaurant_ids"])), None)
+            if twin:
+                twin["restaurant_ids"] += [x for x in ids if x not in twin["restaurant_ids"]]
+                continue
+            d = {kk: vv for kk, vv in d.items() if kk != "applies_to"}
+            d.update(id=f"{k}-{i}", restaurant_ids=ids, verified_at=cache[k].get("ok_at"))
+            first.setdefault(says, []).append((k, d))
+            deals.append(d)
+    return deals, elsewhere, not_ours
+
+
+# ---- has the page changed? ----
+def fingerprint(text: str) -> str:
+    """What a site's deal text is compared by from day to day. The same lines in another order give the same
+    fingerprint: ordering sites show their "Best sellers" (every line a price) in a new order on each visit,
+    which used to look like a change and cost an AI call a day for nothing."""
+    lines = sorted(line.strip() for line in text.splitlines() if line.strip())
+    return "v2:" + hashlib.sha256("\n".join(lines).encode("utf-8", "backslashreplace")).hexdigest()
+
+
+def keep_fingerprint(entry: dict, text: str, new: str) -> None:
+    """Entries saved before Dec 2026 hold the old kind of fingerprint (of the text as it came, order and all).
+    If today's text still has that one, nothing changed: swap in the new kind, so the switch doesn't send
+    every site to the AI again."""
+    old = hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()
+    if entry.get("hash") == old:
+        entry["hash"] = new
+    fail = entry.get("ai_fail")
+    if isinstance(fail, dict) and fail.get("hash") == old:
+        fail["hash"] = new
 
 
 def used_elsewhere(city, month):
@@ -960,10 +1204,10 @@ def run_city(city, args):
     own_usage = usage.get(month, 0)
     used_this_month = own_usage + used_elsewhere(city, month)
 
-    sites = {}
-    for r in restaurants:
-        if r.get("website"):
-            sites.setdefault(domain(r["website"]), {"url": r["website"], "branches": []})["branches"].append(r)
+    sites = group_sites(restaurants)
+    for k, info in sites.items():  # a website that used to be read as one and is now read per business
+        if info.get("was") in cache and k not in cache:
+            cache[k] = cache.pop(info["was"])
     keys = sorted(sites, key=lambda k: -len(sites[k]["branches"]))  # chains first: most value per call
     if args.limit:
         keys = keys[: args.limit]
@@ -973,6 +1217,8 @@ def run_city(city, args):
     texts, report = {}, {}
     places = place_words(city)
     removed = removed_sites()
+    # the businesses sharing one website are read one after the other, not all at once: be polite
+    one_at_a_time = {info["domain"]: threading.Lock() for info in sites.values() if info.get("domain")}
     def work(k):
         info = {"url": sites[k]["url"], "locations": len(sites[k]["branches"])}
         report[k] = info
@@ -980,7 +1226,8 @@ def run_city(city, args):
             info["status"] = ss.READ_REMOVED
             return None
         try:
-            text = read_site_once(sites[k]["url"], info)
+            with one_at_a_time.get(sites[k].get("domain")) or contextlib.nullcontext():
+                text = read_site_once(sites[k]["url"], info)
             if text and not confirmed_site(_full_text.get(sites[k]["url"], text), sites[k]["branches"], places):
                 info["unconfirmed"] = True  # treated as a site with no deals, so nothing wrong is published
                 return ""
@@ -999,7 +1246,9 @@ def run_city(city, args):
     stale_before = (dt.date.today() - dt.timedelta(days=STALE_DAYS)).isoformat()
     for k in keys:
         text, entry = texts[k], cache.get(k, {})
-        h = hashlib.sha256(text.encode()).hexdigest() if text is not None else None
+        h = fingerprint(text) if text is not None else None
+        if h:
+            keep_fingerprint(entry, text, h)
         step = ss.next_step(
             readable=text is not None, fingerprint=h, has_deal_words=looks_like_deal(text),
             entry=entry, prompt_version=PROMPT_VERSION, stale_before=stale_before,
@@ -1019,6 +1268,7 @@ def run_city(city, args):
                 report[k]["result"] = "no deal words found"
                 entry.update(hash=h, pv=PROMPT_VERSION, deals=[], checked_at=TODAY)
                 entry.pop("ai_fail", None)
+                entry.pop("quiet", None)
                 cache[k] = entry
             elif step.action == ss.CALL_AI:
                 names = sorted({b["name"] for b in sites[k]["branches"]})
@@ -1040,7 +1290,14 @@ def run_city(city, args):
                 else:
                     breaker.success()
                     kept = [x for x in (clean_or_drop(d, sites[k]["url"], text, city_today) for d in raw) if x]
+                    # a page that changes every day without anything new is read weekly (site_state.nothing_new)
+                    quiet = ss.nothing_new(entry.get("quiet"), ss.same_deals(entry.get("deals"), kept[:6]), PROMPT_VERSION, TODAY)
                     entry.pop("ai_fail", None)
+                    entry.pop("quiet", None)
+                    if quiet:
+                        entry["quiet"] = quiet
+                        if quiet.get("until"):
+                            report[k]["weekly_until"] = quiet["until"]
                     entry.update(hash=h, pv=PROMPT_VERSION, checked_at=TODAY, deals=kept[:6])
                     report[k]["result"] = f"{len(entry['deals'])} deals"
                     if len(kept) < len(raw):  # price or quote not on the page, unreadable days, ...
@@ -1052,7 +1309,7 @@ def run_city(city, args):
                     # every request sent counts toward both limits, failed ones too (up to 3 per site)
                     calls += llm.requests_made - sent_before
             # KEEP (deferred): the new fingerprint isn't saved, so tomorrow's run tries the AI again
-            # (deferred_ai_backoff: once its pause is over)
+            # (deferred_ai_backoff and deferred_nothing_new: once the pause is over)
         report[k]["outcome"] = outcome
     ai_stopped = breaker.stopped_with
 
@@ -1075,19 +1332,8 @@ def run_city(city, args):
 
     # 3) build the published file
     by_id = {r["id"]: r for r in restaurants}
-    deals, used, dropped_elsewhere = [], set(), 0
-    for k, info in sites.items():
-        for i, d in enumerate(cache.get(k, {}).get("deals", [])):
-            if not ds.is_live(d, city_today):
-                continue  # its valid_until has passed since the AI read it
-            if limited_elsewhere(d, places):
-                dropped_elsewhere += 1
-                continue  # only at branches outside this city ("at our Brampton or Milton locations")
-            ids = match_branches(d.get("applies_to"), info["branches"])
-            d = {kk: vv for kk, vv in d.items() if kk != "applies_to"}
-            d.update(id=f"{k}-{i}", restaurant_ids=ids, verified_at=cache[k].get("ok_at"))
-            deals.append(d)
-            used.update(ids)
+    deals, dropped_elsewhere, dropped_not_ours = site_deals(sites, cache, city_today, places)
+    used = {i for d in deals for i in d["restaurant_ids"]}
 
     if city.manual_deals.exists():
         for m in json.loads(city.manual_deals.read_text()):
@@ -1130,7 +1376,8 @@ def run_city(city, args):
     city.cache.parent.mkdir(parents=True, exist_ok=True)
     city.cache.write_text(json.dumps(cache, ensure_ascii=False, indent=0))
     print(f"Published {len(deals)} deals at {len(pub_restaurants)} locations -> {city.deals}"
-          f" ({dropped_elsewhere} left out: only at branches outside {city.name})")
+          f" ({dropped_elsewhere} left out: only at branches outside {city.name};"
+          f" {dropped_not_ours} left out: for another restaurant on the same website)")
 
 
 def main():

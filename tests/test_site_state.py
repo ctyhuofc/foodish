@@ -57,7 +57,8 @@ class NextStep(unittest.TestCase):
                 step(ai_stopped=True).outcome, step(readable=False, fingerprint=None).outcome,
                 step(entry={**SEEN, "ok_at": "2026-01-01"}, readable=False, fingerprint=None).outcome,
                 step(readable=False, fingerprint=None, blocked=True).outcome,
-                step(entry={**SEEN, "ai_fail": ss.ai_failed(None, "new", 4, "2026-11-08")}, today="2026-11-09").outcome}
+                step(entry={**SEEN, "ai_fail": ss.ai_failed(None, "new", 4, "2026-11-08")}, today="2026-11-09").outcome,
+                step(entry={**SEEN, "quiet": {"pv": 4, "count": 3, "until": "2026-11-15"}}, today="2026-11-09").outcome}
         seen |= {ss.EXTRACTED, ss.AI_ERROR}  # set by scrape.py after the AI call
         self.assertEqual(seen, set(ss.OUTCOMES))
 
@@ -94,6 +95,55 @@ class BackOff(unittest.TestCase):
 
     def test_without_a_date_nothing_is_paused(self):
         self.assertEqual(step(entry=self.failed()).action, ss.CALL_AI)
+
+
+class NothingNew(unittest.TestCase):
+    """A page that looks changed every day but never says anything new is read weekly, not daily."""
+    WINGS = {"title": "Wing night", "days": [3], "start": None, "end": None, "price": "59¢"}
+
+    def test_same_deals_ignores_wording_and_order(self):
+        pints = {"title": "Pints", "days": [5], "start": "15:00", "end": "18:00", "price": "$5"}
+        reworded = {**self.WINGS, "title": "Wing Wednesday", "description": "All day"}
+        self.assertTrue(ss.same_deals([self.WINGS, pints], [pints, reworded]))
+        self.assertTrue(ss.same_deals([], None))
+        self.assertFalse(ss.same_deals([self.WINGS], [{**self.WINGS, "price": "69¢"}]))
+        self.assertFalse(ss.same_deals([self.WINGS], [self.WINGS, pints]))
+        self.assertFalse(ss.same_deals([self.WINGS], []))
+
+    def test_three_reads_in_a_row_with_nothing_new_start_a_weeks_pause(self):
+        note = ss.nothing_new(None, True, 4, "2026-12-01")
+        self.assertEqual(note, {"pv": 4, "count": 1})
+        note = ss.nothing_new(note, True, 4, "2026-12-02")
+        self.assertNotIn("until", note)
+        note = ss.nothing_new(note, True, 4, "2026-12-03")
+        self.assertEqual(note, {"pv": 4, "count": 3, "until": "2026-12-10"})
+        paused = {**SEEN, "quiet": note}
+        self.assertEqual(step(entry=paused, today="2026-12-04"), ss.Step(ss.DEFERRED_NOTHING_NEW, ss.KEEP))
+        self.assertEqual(step(entry=paused, today="2026-12-09").outcome, ss.DEFERRED_NOTHING_NEW)
+        self.assertEqual(step(entry=paused, today="2026-12-10").action, ss.CALL_AI)  # the pause is over
+        # read again after the pause, still nothing new: another week
+        self.assertEqual(ss.nothing_new(note, True, 4, "2026-12-10")["until"], "2026-12-17")
+
+    def test_something_new_clears_the_note(self):
+        note = ss.nothing_new({"pv": 4, "count": 2}, False, 4, "2026-12-03")
+        self.assertIsNone(note)
+
+    def test_the_pause_never_hides_other_outcomes(self):
+        paused = {**SEEN, "quiet": {"pv": 4, "count": 3, "until": "2026-12-10"}}
+        day = dict(entry=paused, today="2026-12-05")
+        self.assertEqual(step(**day, fingerprint="old").outcome, ss.UNCHANGED)
+        self.assertEqual(step(**day, has_deal_words=False), ss.Step(ss.NO_DEALS, ss.CLEAR))  # the deals left the page
+        self.assertEqual(step(**day, readable=False, fingerprint=None).outcome, ss.UNREACHABLE)
+        self.assertEqual(step(**day, blocked=True).outcome, ss.BLOCKED)
+
+    def test_new_ai_instructions_are_tried_at_once_and_start_the_count_again(self):
+        paused = {**SEEN, "quiet": {"pv": 4, "count": 3, "until": "2026-12-10"}}
+        self.assertEqual(step(entry=paused, today="2026-12-05", prompt_version=5).action, ss.CALL_AI)
+        self.assertEqual(ss.nothing_new(paused["quiet"], True, 5, "2026-12-05"), {"pv": 5, "count": 1})
+
+    def test_no_date_given_means_no_pause(self):
+        paused = {**SEEN, "quiet": {"pv": 4, "count": 3, "until": "2026-12-10"}}
+        self.assertEqual(step(entry=paused).action, ss.CALL_AI)
 
 
 class Breaker(unittest.TestCase):

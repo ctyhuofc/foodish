@@ -105,7 +105,10 @@ def summary(city: cities.City) -> list[str]:
         if oc.get(ss.DEFERRED_AI_BACKOFF):  # not a problem with the robot: a few pages the AI can't make sense of
             lines.append(f"- **Paused after an unreadable AI reply (old deals kept, tried again in a few days):** "
                          f"{oc[ss.DEFERRED_AI_BACKOFF]}")
-        known = {k for k, _ in labels} | set(ss.RETRY_TOMORROW) | {ss.DEFERRED_AI_BACKOFF}
+        if oc.get(ss.DEFERRED_NOTHING_NEW):  # not a problem either: saves AI calls on pages that reshuffle daily
+            lines.append(f"- **Read weekly, not daily (the page keeps changing but its deals don't; old deals kept):** "
+                         f"{oc[ss.DEFERRED_NOTHING_NEW]}")
+        known = {k for k, _ in labels} | set(ss.RETRY_TOMORROW) | {ss.DEFERRED_AI_BACKOFF, ss.DEFERRED_NOTHING_NEW}
         other = {k: n for k, n in oc.items() if n and k not in known}  # an outcome this summary doesn't know yet
         if other:
             lines.append(f"- **Other:** {', '.join(f'{n} {k}' for k, n in other.items())}")
