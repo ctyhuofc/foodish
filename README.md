@@ -48,8 +48,8 @@ The app opens the city the visitor is in (within 100 km of its centre), a link l
 | Step | How | Cost |
 |---|---|---|
 | Find restaurants | OpenStreetMap, re-checked every Sunday. Chains are tagged with a brand, so every Boston Pizza / Ricky's / Brewhouse branch is found and linked to one website. | $0 |
-| Read websites | One visit per **website**, not per location. Robots.txt is respected; the bot identifies itself. | $0 (GitHub Actions) |
-| Spot changes | Each site's deal text is fingerprinted. Most deals ("Wing Wednesday") don't change, so most days a site costs nothing. Pages with no prices or deal words are skipped. | $0 |
+| Read websites | One visit per **website**, not per location (a website shared by different restaurants is read once per restaurant). Robots.txt is respected; the bot identifies itself. | $0 (GitHub Actions) |
+| Spot changes | Each site's deal text is fingerprinted. Most deals ("Wing Wednesday") don't change, so most days a site costs nothing. Pages with no prices or deal words are skipped. The same lines in a new order are not a change, and a page that changes every day without anything new is read once a week. | $0 |
 | Understand deals | Only *changed* sites go to a small AI model, which turns the text into days, times, prices and categories. Hard caps: `MAX_LLM_CALLS` per run (400) and `MONTHLY_LLM_CALLS` (12,000, all cities together). | Usually a few dollars/month* |
 | Alerts + submissions | Cloudflare Worker + KV free plan | $0 |
 | Map | Leaflet + OpenStreetMap tiles | $0 at pilot traffic** |

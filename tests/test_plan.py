@@ -74,6 +74,15 @@ class Guards(unittest.TestCase):
         self.assertFalse(plan.decide("schedule", "17 10 * * *", deals_age_hours=0.2).scrape)
         self.assertTrue(plan.decide("schedule", "17 10 * * *", deals_age_hours=24).scrape)
 
+    def test_daily_run_still_skips_when_github_starts_it_hours_late(self):
+        # 19 Dec 2026: the 4 am trigger refreshed at 10:00 UTC, GitHub started its 4:17 schedule at 15:27 UTC
+        # and every site was read a second time.
+        for late in (3.5, 5.5, 8, 11.9):
+            self.assertFalse(plan.decide("schedule", "17 10 * * *", deals_age_hours=late).scrape, late)
+        # without the 4 am trigger, yesterday's refresh is the newest: the daily run still does its job
+        for yesterday in (16, 18.3, 24, 30):
+            self.assertTrue(plan.decide("schedule", "17 10 * * *", deals_age_hours=yesterday).scrape, yesterday)
+
     def test_4am_trigger_is_a_manual_scrape(self):
         p = plan.decide("workflow_dispatch", task="scrape", deals_age_hours=24)
         self.assertEqual((p.discover, p.scrape, p.notify), (False, True, False))
@@ -115,11 +124,13 @@ class HealthGate(unittest.TestCase):
             city = cities.City(**{**base.__dict__, "id": "_t", "data_dir": str(tmp)})
             city.report.parent.mkdir(parents=True, exist_ok=True)
             city.report.write_text(json.dumps({"date": "2026-11-09", "status_counts": {"ok": 4}, "sites": {},
-                                               "outcome_counts": {"extracted": 1, "deferred_ai_backoff": 2, "someday_new": 1}}))
+                                               "outcome_counts": {"extracted": 1, "deferred_ai_backoff": 2, "deferred_nothing_new": 5, "someday_new": 1}}))
             text = "\n".join(health.summary(city))
         finally:
             shutil.rmtree(tmp)
         self.assertIn("Paused after an unreadable AI reply", text)
+        self.assertIn("Read weekly, not daily", text)
+        self.assertNotIn("deferred_nothing_new", text)  # it has its own line: not listed under "Other"
         self.assertIn("1 someday_new", text)
 
 

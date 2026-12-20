@@ -74,6 +74,7 @@ stateDiagram-v2
     [*] --> deferred_ai_stopped: AI already failed 3× the same way this run
     [*] --> deferred_budget: AI call limit used up
     [*] --> deferred_ai_backoff: same text got an unreadable AI reply before (pause not over)
+    [*] --> deferred_nothing_new: text changed again, but the last 3 AI reads found the same deals (read weekly)
     [*] --> extracted: AI read it (deals replaced)
     [*] --> ai_error: AI call failed
     deferred_budget --> [*]: retried tomorrow
@@ -81,6 +82,7 @@ stateDiagram-v2
     ai_error --> deferred_ai_backoff: the reply was unreadable (pause 3 days, then 14)
     deferred_ai_stopped --> [*]: retried tomorrow
     deferred_ai_backoff --> [*]: retried when the pause ends, or at once if the text changes
+    deferred_nothing_new --> [*]: read again when the week is over
 ```
 
 Before the outcome, each site gets a read status (`sites.<domain>.status` in the report): `ok`, `removed by request`,
@@ -89,6 +91,33 @@ Before the outcome, each site gets a read status (`sites.<domain>.status` in the
 
 "Retried tomorrow" works because a site's text fingerprint is only saved after the AI has read it.
 Deferred and failed sites keep their old deals.
+
+**Has the page changed?** The fingerprint (`scrape.fingerprint()`) is of the page's deal lines whatever
+their order. Ordering sites show a "Best sellers" list, every line a price, in a new order on each visit;
+compared in order, that was a "change" every day and an AI call every day for nothing. Fingerprints saved
+the old way (before Dec 2026) are swapped for the new kind the first time the text still matches
+(`keep_fingerprint()`), so the switch itself sends nothing to the AI.
+
+**Pages that change without saying anything new** (a date, a rotating banner). After each AI read,
+`site_state.nothing_new()` notes on the site's cache entry (`quiet`) how many reads in a row found the same
+deals as the read before: same days, hours, prices and dates (`same_deals()`; wording is ignored). After
+3 in a row, `next_step()` gives `deferred_nothing_new` for 7 days: the old deals stay, no AI call. Then the
+site is read once; still nothing new, another 7 days; something new, and it is back to being read on every
+change. New AI instructions are tried at once. A page whose deal words disappear is still cleared the same
+day, and one that can't be loaded still counts toward "gone". In Nov and Dec 2026 about 240 such sites
+used 40% of the month's AI calls, the budget ran out mid-month, and no changed website was read until the 1st.
+
+**One website, several restaurants.** `scrape.group_sites()` decides what is read and whose deals they are.
+A website with one business (a chain included: same name or brand) is read once and filed under its
+domain, as always. A website shared by different restaurants (a restaurant group, an airport, a campus) is
+read once per restaurant, on that restaurant's own page, and filed under `domain+name`
+(`glowbalgroup.com+coastrestaurant`); restaurants that list the very same page stay together. The first time,
+the deals saved under the plain domain move to the restaurant whose page they were read from. When
+publishing, `branches_for()` picks a deal's places: the places it gives by name or address (`applies_to`,
+matched by `place_matches()`: the same street number, or all of its words); else, on a shared website, the
+restaurants it names (`names_business()`: "at Boccone", or a link to that restaurant's page), and nowhere if
+it names only others; else every place the page is for, unless it is only for towns outside the city.
+Two saved deals of one website that say the same (title, days, hours, price) are published once.
 
 **Paying for the AI.** Every request sent to the AI counts toward `MAX_LLM_CALLS` (per run) and the monthly
 total (`_usage` in each city's cache), whether it worked or not: one site can take up to 3 requests (a retry
@@ -124,7 +153,7 @@ deals)* into three yes/no jobs: `discover`, `scrape`, `notify`. Workflow steps o
 | Trigger | discover | scrape | notify |
 |---|---|---|---|
 | Manual `scrape` from the exact 4 am trigger (`worker/cron`) | if list empty | yes | no |
-| `17 10 * * *` daily (4:17 am) | if list empty | yes, unless refreshed in the last 3 h (the 4 am trigger ran) | no |
+| `17 10 * * *` daily (4:17 am) | if list empty | yes, unless refreshed in the last 12 h (the 4 am trigger ran; GitHub starts this schedule hours late) | no |
 | `47 11 * * *`, `23 13 * * *` backups | if list empty | only if deals are 12 h+ old | no |
 | `45 21 * * *` alerts (3:45 pm) | if list empty | no | yes |
 | `5 9 * * 0` weekly (Sun 3:05 am) | yes | yes | no |

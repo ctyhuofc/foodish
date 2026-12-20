@@ -18,14 +18,23 @@ Outcomes                what it means                                         sa
                         calling it for the remaining sites
   deferred_ai_backoff   the AI couldn't make sense of this same text before,    kept; retried after a pause
                         so it isn't asked again until the pause is over         (or at once if the text changes)
+  deferred_nothing_new  the text changed again, but the last few AI reads of    kept; read again once a week
+                        this site all found the same deals as before
 
 "Retried tomorrow" works because the new text's fingerprint is only saved once the AI has read it.
 A site whose text keeps getting an unreadable AI reply would be retried (and paid for) every day, forever;
 `ai_failed()` notes it on the site's saved entry ("ai_fail") and `next_step()` waits BACKOFF_DAYS first.
+
+Some pages look changed every day without saying anything new: a "Best sellers" list that is shown in a
+different order on each visit, a date, a rotating banner. Each "change" used to cost an AI call, every day
+(in Nov-Dec 2026 about 240 such sites used 40% of the AI budget, which ran out mid-month). `nothing_new()`
+counts AI reads in a row that found the same deals as before ("quiet" on the site's entry); after
+QUIET_AFTER of them the site is read once every QUIET_DAYS instead.
 """
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 from dataclasses import dataclass
 
@@ -33,13 +42,19 @@ UNCHANGED, EXTRACTED, NO_DEALS = "unchanged", "extracted", "no_deals"
 UNREACHABLE, GONE, BLOCKED = "unreachable", "gone", "blocked"
 DEFERRED_BUDGET, AI_ERROR, DEFERRED_AI_STOPPED = "deferred_budget", "ai_error", "deferred_ai_stopped"
 DEFERRED_AI_BACKOFF = "deferred_ai_backoff"
+DEFERRED_NOTHING_NEW = "deferred_nothing_new"
 OUTCOMES = (UNCHANGED, EXTRACTED, NO_DEALS, UNREACHABLE, GONE, BLOCKED, DEFERRED_BUDGET, AI_ERROR, DEFERRED_AI_STOPPED,
-            DEFERRED_AI_BACKOFF)
+            DEFERRED_AI_BACKOFF, DEFERRED_NOTHING_NEW)
 RETRY_TOMORROW = (DEFERRED_BUDGET, AI_ERROR, DEFERRED_AI_STOPPED)
 
 # After an unreadable AI reply, wait this many days before asking about the same text again:
 # 3 after the first failure, 14 once it has failed more than once in a row.
 BACKOFF_DAYS = (3, 14)
+
+# A site whose text keeps changing while its deals don't: after this many AI reads in a row that found the
+# same deals as the read before, it is read once every QUIET_DAYS instead of on every change.
+QUIET_AFTER = 3
+QUIET_DAYS = 7
 
 # Actions on the saved entry
 KEEP, REUSE, CLEAR, CALL_AI = "keep", "reuse", "clear", "call_ai"
@@ -79,6 +94,9 @@ def next_step(*, readable: bool, fingerprint: str | None, has_deal_words: bool, 
     fail = entry.get("ai_fail") or {}
     if fail.get("hash") == fingerprint and fail.get("pv") == prompt_version and today and today < str(fail.get("until", "")):
         return Step(DEFERRED_AI_BACKOFF, KEEP)  # same text the AI couldn't read: wait until "until"
+    quiet = entry.get("quiet") or {}
+    if quiet.get("pv") == prompt_version and today and today < str(quiet.get("until", "")):
+        return Step(DEFERRED_NOTHING_NEW, KEEP)  # changes every day, never anything new: wait until "until"
     if ai_stopped:
         return Step(DEFERRED_AI_STOPPED, KEEP)
     if not budget_left:
@@ -94,6 +112,29 @@ def ai_failed(previous: dict | None, fingerprint: str, prompt_version: int, toda
     wait = BACKOFF_DAYS[0] if count == 1 else BACKOFF_DAYS[1]
     until = (dt.date.fromisoformat(today) + dt.timedelta(days=wait)).isoformat()
     return {"hash": fingerprint, "pv": prompt_version, "at": today, "count": count, "until": until}
+
+
+def same_deals(before: list | None, after: list | None) -> bool:
+    """True if two lists of a site's deals say the same thing: the same days, hours, price and dates, in any
+    order. Titles and descriptions are left out, because the AI words them a little differently on each read."""
+    def shape(deals):
+        return sorted(json.dumps([d.get("days"), d.get("start"), d.get("end"), d.get("price"), d.get("valid_from"),
+                                  d.get("valid_until")], sort_keys=True) for d in deals or [] if isinstance(d, dict))
+    return shape(before) == shape(after)
+
+
+def nothing_new(previous: dict | None, same: bool, prompt_version: int, today: str) -> dict | None:
+    """The "quiet" note to save on a site's entry after the AI has read it. `same`: the AI found the same deals
+    as the read before (same_deals). A read that found something new clears the note (None). After QUIET_AFTER
+    reads in a row with nothing new the note gets "until": no AI read before that day, unless the AI
+    instructions change. When the pause is over the site is read again; still nothing new, another pause."""
+    if not same:
+        return None
+    count = ((previous or {}).get("count", 0) if (previous or {}).get("pv") == prompt_version else 0) + 1
+    note = {"pv": prompt_version, "count": count}
+    if count >= QUIET_AFTER:
+        note["until"] = (dt.date.fromisoformat(today) + dt.timedelta(days=QUIET_DAYS)).isoformat()
+    return note
 
 
 def error_kind(message: str) -> str:

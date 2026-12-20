@@ -41,7 +41,10 @@ SCHEDULES = {
 }
 TASKS = ("all", "discover", "scrape", "notify", "pages")  # manual "Run workflow" choices
 BACKUP_FRESH_HOURS = 12  # a backup run skips the refresh if deals are newer than this
-DAILY_FRESH_HOURS = 3    # the 4:17 run skips if the exact 4 am trigger (worker/cron) already refreshed
+# The 4:17 run skips if the exact 4 am trigger (worker/cron) already refreshed. GitHub starts its own schedules
+# hours late (the 4:17 one around 9:30 am in Dec 2026), so this has to cover a long wait: at 3 hours every
+# site was read twice a day, and changed sites were sent to the AI twice.
+DAILY_FRESH_HOURS = 12
 
 
 @dataclass(frozen=True)
@@ -68,7 +71,7 @@ def decide(event: str, schedule: str = "", task: str = "", *, restaurants_empty:
                         f"backup: deals refreshed {int(deals_age_hours)} h ago, nothing to do")
         if role == DAILY and deals_age_hours is not None and deals_age_hours < DAILY_FRESH_HOURS:
             return Plan(restaurants_empty, False, False,
-                        f"morning: the 4 am trigger already refreshed deals {deals_age_hours * 60:.0f} min ago")
+                        f"morning: the 4 am trigger already refreshed deals {deals_age_hours:.1f} h ago")
         return Plan(restaurants_empty, True, False, "backup: the morning refresh hadn't run" if role == BACKUP else "morning: refresh deals")
 
     task = (task or "all").strip().lower()
