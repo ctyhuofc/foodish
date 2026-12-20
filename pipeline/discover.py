@@ -24,7 +24,13 @@ ROOT = Path(__file__).resolve().parent.parent
 BRAND_SITES = ROOT / "data" / "brand_sites.json"       # brand -> website overrides (optional, shared by all cities)
 
 AMENITIES = "restaurant|fast_food|pub|bar|cafe|biergarten|ice_cream"
-OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]
+# Free public OpenStreetMap query servers, run by different people. Each is sometimes full or down, so a
+# query goes to the next one when one fails. (overpass.kumi.systems was dropped in Dec 2026: its
+# database was gone and it sent an error page instead of data.)
+OVERPASS = ["https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
+ROUNDS = 3             # how many times the list of servers is gone through for one city
+ROUND_WAIT = 30        # seconds before the second round; twice that before the third
+SECOND_TRY_WAIT = 120  # seconds before a city that failed is tried once more, after the other cities
 UA = "FoodishBot/1.0 (+https://www.foodish.ca/bot)"
 
 
@@ -97,19 +103,36 @@ def address(t):
     return t.get("addr:full") or street or ""
 
 
+def places_in(r) -> list:
+    """The places in one server's answer. Raises, in plain words, if the answer can't be used: a full
+    server answers with an error code, a broken one with a web page, and one that ran out of time with
+    an empty or partial list and a "remark" saying so."""
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    try:
+        body = r.json()
+    except ValueError:
+        raise RuntimeError("sent an error page instead of data") from None
+    if not isinstance(body, dict) or not isinstance(body.get("elements"), list):
+        raise RuntimeError("sent an answer with no list of places")
+    remark = str(body.get("remark") or "")
+    if "error" in remark.lower():
+        raise RuntimeError(f"gave up part-way: {remark[:120]}")
+    return body["elements"]
+
+
 def fetch(bbox):
-    last = None
-    for url in OVERPASS:
-        for attempt in range(3):
+    problems = {}  # server -> what went wrong on its latest try
+    for attempt in range(ROUNDS):
+        if attempt:
+            time.sleep(ROUND_WAIT * attempt)
+        for url in OVERPASS:
             try:
                 r = requests.post(url, data={"data": query(bbox)}, headers={"User-Agent": UA}, timeout=240)
-                if r.status_code == 200:
-                    return r.json()["elements"]
-                last = f"HTTP {r.status_code}"
+                return places_in(r)
             except Exception as e:  # noqa: BLE001
-                last = str(e)
-            time.sleep(15 * (attempt + 1))
-    raise RuntimeError(f"OpenStreetMap (Overpass) didn't answer: {last}")
+                problems[urlparse(url).netloc] = str(e)
+    raise RuntimeError("OpenStreetMap (Overpass) didn't answer: " + "; ".join(f"{h}: {p}" for h, p in problems.items()))
 
 
 # Names too generic to treat as one business: two "Café"s in a city are usually unrelated.
@@ -306,21 +329,38 @@ def discover(city: cities.City) -> None:
     print(f"{city.name}: {len(rows)} places found, {with_site} with a website ({sites} unique sites) -> {city.restaurants}")
 
 
+def discover_all(todo: list) -> list[str]:
+    """Discover every city in `todo`. One city failing must not stop the others, and a city that fails
+    gets one more try after the rest: the servers are usually only full for a few minutes. Returns the
+    names of the cities that failed both times (they keep their previous list)."""
+    again = []
+    for city in todo:
+        try:
+            discover(city)
+        except Exception as e:  # noqa: BLE001
+            print(f"{city.name}: couldn't find restaurants ({e}). Trying once more after the other cities.")
+            again.append(city)
+    if again:
+        time.sleep(SECOND_TRY_WAIT)
+    failed = []
+    for city in again:
+        try:
+            discover(city)
+        except Exception as e:  # noqa: BLE001
+            print(f"::error title=Couldn't find restaurants in {city.name}::{e}")
+            failed.append(city.name)
+    return failed
+
+
 def main():
     args = sys.argv[1:]
     if "--relink" in args:  # fill websites from brand_sites.json and same-name branches, no OpenStreetMap query
         for city in cities.pick([a for a in args if a != "--relink"]):
             relink(city)
         return
-    failed = []
-    for city in cities.pick(args):
-        try:
-            discover(city)
-        except Exception as e:  # noqa: BLE001  one city failing must not stop the others
-            print(f"::error title=Couldn't find restaurants in {city.name}::{e}")
-            failed.append(city.name)
+    failed = discover_all(cities.pick(args))
     if failed:
-        sys.exit(f"Restaurant discovery failed for: {', '.join(failed)}. Other cities were updated; this one keeps its previous list.")
+        sys.exit(f"Restaurant discovery failed for: {', '.join(failed)}. Other cities were updated; a city that failed keeps its previous list.")
 
 
 if __name__ == "__main__":
