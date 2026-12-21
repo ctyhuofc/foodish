@@ -19,7 +19,8 @@ foodish/
 │   ├── llm.py             the AI step (Claude or Grok API — your choice)
 │   ├── pages.py           daily: search-friendly deal pages + sitemap.xml
 │   ├── health.py          daily: health check shown on each GitHub run's Summary
-│   └── notify.py          daily ~3:45 pm: sends "deals near you today" alerts
+│   ├── notify.py          daily ~3:45 pm: sends "deals near you today" alerts (once a day)
+│   └── save.sh            saves what a run changed (data/ and site/) to GitHub
 ├── worker/                ← tiny free Cloudflare service that stores alert sign-ups + submissions
 ├── data/
 │   ├── manual_deals.json  deals you add by hand (seeded with real Edmonton wing nights)
@@ -139,7 +140,7 @@ cd site && python3 -m http.server 8000      # open http://localhost:8000
 ```
 
 ## Exact 4 am updates and 3:45 pm alerts (recommended, free, ~15 minutes)
-GitHub's built-in scheduler runs hours late (in Nov 2026 the 4 am read started around 10 am–noon and the 3:45 pm alerts went out at 7–10 pm). `worker/cron` is a tiny free Cloudflare Worker that asks GitHub to run the update at exactly 4:00 am Edmonton time (10:00 UTC) and the daily alerts at 3:45 pm (21:45 UTC); Alberta stays on UTC-6 all year. GitHub's own morning schedules stay on as backups and skip themselves when the update already ran.
+GitHub's built-in scheduler runs hours late (in Nov 2026 the 4 am read started around 10 am–noon and the 3:45 pm alerts went out at 7–10 pm). `worker/cron` is a tiny free Cloudflare Worker that asks GitHub to run the update at exactly 4:00 am Edmonton time (10:00 UTC) and the daily alerts at 3:45 pm (21:45 UTC); Alberta stays on UTC-6 all year. GitHub's own schedules stay on as backups and skip themselves when the job was already done: the morning ones when the update already ran, the 4:15 pm one when the alerts already went out (the robot notes the time in `data/alerts_sent.json`). If the 3:45 pm trigger ever misses a day, the backup sends the alerts instead, unless GitHub starts it after about 7:45 pm Edmonton time: then that day's alerts are skipped rather than sent at night.
 
 1. **GitHub token (limited to this one repo):** github.com → your photo → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token. Name: `foodish-4am`. Expiration: 1 year. Repository access: *Only select repositories* → `foodish`. Permissions → Repository permissions → **Actions: Read and write** (nothing else). Generate, then copy the token.
 2. **Cloudflare (free account at cloudflare.com):** download this repo (GitHub → Code → Download ZIP), unzip it, open Terminal in the `worker/cron` folder and run:

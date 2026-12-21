@@ -18,6 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "cities.json"
+# When the daily alerts last went out. One file for every city: a subscriber is alerted once, wherever they are.
+ALERTS_SENT = ROOT / "data" / "alerts_sent.json"
 
 
 @dataclass(frozen=True)

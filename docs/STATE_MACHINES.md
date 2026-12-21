@@ -172,7 +172,7 @@ dropped when publishing; they used to linger until the website changed.
 ## 3. Run plan
 
 `pipeline/plan.py` turns *(event, cron, manual task, is the restaurant list empty, how old are the
-deals)* into three yes/no jobs: `discover`, `scrape`, `notify`. Workflow steps only read
+deals, when did alerts last go out, how late did GitHub start this run)* into three yes/no jobs: `discover`, `scrape`, `notify`. Workflow steps only read
 `steps.plan.outputs.*`; no cron strings are repeated in `if:` lines.
 
 | Trigger | discover | scrape | notify |
@@ -180,13 +180,24 @@ deals)* into three yes/no jobs: `discover`, `scrape`, `notify`. Workflow steps o
 | Manual `scrape` from the exact 4 am trigger (`worker/cron`) | if list empty | yes | no |
 | `17 10 * * *` daily (4:17 am) | if list empty | yes, unless refreshed in the last 12 h (the 4 am trigger ran; GitHub starts this schedule hours late) | no |
 | `47 11 * * *`, `23 13 * * *` backups | if list empty | only if deals are 12 h+ old | no |
-| `45 21 * * *` alerts (3:45 pm) | if list empty | no | yes |
+| Manual `notify` from the exact 3:45 pm trigger (`worker/cron`) | no | no | yes |
+| `15 22 * * *` alerts backup (4:15 pm) | if list empty | no | only if no alerts went out in the last 12 h **and** GitHub started it at most 3.5 h late |
 | `5 9 * * 0` weekly (Sun 3:05 am) | yes | yes | no |
 | Manual `all` | yes | yes | yes |
 | Manual `discover` / `scrape` / `notify` / `pages` | that job only (`scrape` also discovers if the list is empty) | | |
 
+**Alerts go out once a day.** When a send finishes, `notify.py` writes the time to
+`data/alerts_sent.json` (one file for all cities) and the workflow saves it straight away
+(`pipeline/save.sh`, the same script that saves the deals). The backup reads that note. No note is
+written when nothing could be sent, so the backup tries again. Until Dec 2026 the backup had no
+such check and ran at the same minute as the exact trigger: everyone got a second alert each day,
+and because GitHub starts its schedules hours late, on 10 days of 30 it went out between midnight
+and 6 am Edmonton time. The 3.5-hour limit is for days the exact trigger misses: the backup's
+latest send is 7:45 pm in Edmonton (6:45 pm Vancouver, 8:45 or 9:45 pm Toronto); later than that,
+the day is skipped. A manual `notify` or `all` always sends, whatever the note says.
+
 Search pages and the health summary run on every run. An unknown cron or task is an error, not a
-silent no-op. `tests/test_plan.py` checks the table against a copy of the old workflow logic and that
+silent no-op (a time `daily.yml` used to list, `RETIRED` in `plan.py`, does nothing). `tests/test_plan.py` checks the table against a copy of the old workflow logic and that
 `daily.yml` and `SCHEDULES` list the same crons.
 
 ## 4. Robot health

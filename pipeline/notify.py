@@ -7,9 +7,13 @@ Needs: API_URL, ADMIN_TOKEN, VAPID_PRIVATE_KEY, VAPID_SUBJECT (e.g. mailto:you@f
 One bad sign-up can't stop the others: each subscriber is tried on its own, with a 10-second limit, and the
 whole send stops after 10 minutes. Endpoints are personal data and the Actions log is public, so the log only
 ever shows counts and error types.
+
+Once a day: when a send finishes, the time is noted in data/alerts_sent.json (cities.ALERTS_SENT) and the
+workflow saves it. GitHub's own late backup run reads that note (pipeline/plan.py) and doesn't send again.
 """
 import base64
 import binascii
+import datetime as dt
 import json
 import math
 import os
@@ -148,6 +152,21 @@ def alert_for(s, todays, by_id, today):
                        "url": "https://www.foodish.ca/", "tag": f"daily-{today}"})
 
 
+def note_sent(now=None):
+    """Write down that today's alerts went out, for the backup run to read. Only the time: no counts, no people."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    note = {"about": "When the daily alerts last went out. Written by the robot (pipeline/notify.py) so the "
+                     "backup run doesn't send them a second time (pipeline/plan.py). Don't edit by hand.",
+            "sent_at": now.isoformat(timespec="seconds")}
+    path = cities.ALERTS_SENT
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:  # whole file or nothing, like the deals files
+        tmp.write_text(json.dumps(note, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def main():
     if not API or not os.environ.get("VAPID_PRIVATE_KEY"):
         print("Push alerts aren't set up yet (README step 6) — skipping.")
@@ -204,7 +223,8 @@ def main():
     # Red only when nothing at all got through although there were alerts to send: one bad sign-up
     # mustn't turn the daily run red, but a broken key or a push outage should.
     if sent == 0 and (nfail or left):
-        sys.exit("No alerts could be sent today.")
+        sys.exit("No alerts could be sent today.")  # no note: the backup run tries again
+    note_sent()
 
 
 if __name__ == "__main__":

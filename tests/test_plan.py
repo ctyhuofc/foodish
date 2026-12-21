@@ -22,7 +22,7 @@ def legacy(event, schedule, task, restaurants_empty, age):
     scrape = schedule in ("17 10 * * *", "47 11 * * *", "23 13 * * *", "5 9 * * 0") or task in ("scrape", "all")
     if scrape and schedule in ("47 11 * * *", "23 13 * * *") and age is not None and int(age) < 12:
         scrape = False
-    notify = schedule == "45 21 * * *" or task in ("notify", "all")
+    notify = schedule == "15 22 * * *" or task in ("notify", "all")  # was "45 21": see tests/test_alerts_once.py
     return discover, scrape, notify
 
 
