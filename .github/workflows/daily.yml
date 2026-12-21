@@ -8,7 +8,7 @@ on:
     - cron: "17 10 * * *"   # 4:17 am Edmonton: refresh deals
     - cron: "47 11 * * *"   # 5:47 am backup: refreshes only if the 4 am run didn't happen
     - cron: "23 13 * * *"   # 7:23 am second backup, same rule
-    - cron: "45 21 * * *"   # 3:45 pm: send daily alerts
+    - cron: "15 22 * * *"   # 4:15 pm backup: sends the daily alerts only if the exact 3:45 pm trigger (worker/cron) didn't
     - cron: "5 9 * * 0"     # Sunday 3:05 am: re-discover restaurants from OpenStreetMap
   workflow_dispatch:
     inputs:
@@ -95,26 +95,10 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           TOKEN: ${{ github.token }}   # only this step can push (checkout above doesn't keep it)
-        run: |
-          # the repo's address with the token, used only for the pull and push below (never saved to .git/config)
-          REPO="https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}"
-          BRANCH="${GITHUB_REF_NAME:-main}"
-          git config user.name "foodish-bot"
-          git config user.email "bot@foodish.ca"
-          git add -A data site   # each city's data, plus the generated pages and sitemap under site/
-          git diff --cached --quiet || git commit -m "Daily deals update $(date -u +%F)"
-          # The repo may have changed while this ran (a merged pull request, another run's data).
-          # Replay this run on top. Where both changed the same data file, this run's copy is the newer
-          # read, so it wins ("-X theirs" means this run's commit during a rebase). Code changes from
-          # others are kept: this step only commits data/ and site/.
-          if ! git pull --rebase -X theirs -q "$REPO" "$BRANCH"; then
-            git rebase --abort || true
-            echo "::error title=Couldn't save this run's data::Another change conflicts with it. Nothing was published; the next run will redo it."
-            exit 1
-          fi
-          git push -q "$REPO" "HEAD:$BRANCH"
+        run: bash pipeline/save.sh "Daily deals update"
 
       - name: Send daily alerts
+        id: alerts
         if: ${{ !cancelled() && steps.plan.outputs.notify == 'true' }}
         timeout-minutes: 15
         env:
@@ -123,6 +107,14 @@ jobs:
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_SUBJECT: ${{ vars.VAPID_SUBJECT || 'mailto:yates@foodish.ca' }}
         run: python pipeline/notify.py
+
+      # notify.py wrote down when the alerts went out (data/alerts_sent.json). Saving that note is what
+      # stops the backup alert run from sending them a second time (pipeline/plan.py).
+      - name: Remember that today's alerts went out
+        if: ${{ !cancelled() && steps.alerts.outcome == 'success' }}
+        env:
+          TOKEN: ${{ github.token }}
+        run: bash pipeline/save.sh "Daily alerts sent"
 
       # Last on purpose: everything above has already saved and published. If the robot is broken
       # (e.g. the AI key stopped working), this turns the run red so GitHub emails you, instead of

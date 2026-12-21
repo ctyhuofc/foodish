@@ -77,7 +77,9 @@ class SendLoop(unittest.TestCase):
         self.write_deals([{"id": "r1", "name": "Wing Shack", "lat": 53.545, "lng": -113.49}],
                          [{"id": "d1", "title": "Wing night", "restaurant_ids": ["r1"]}])
         city = SimpleNamespace(deals=self.deals_file, timezone="America/Edmonton")
+        self.sent_note = Path(tmp.name) / "alerts_sent.json"  # never the real data/alerts_sent.json
         for p in (mock.patch.object(notify.cities, "all_cities", return_value=[city]),
+                  mock.patch.object(notify.cities, "ALERTS_SENT", self.sent_note),
                   mock.patch.object(notify, "still_to_come", side_effect=lambda deals, now: deals),
                   mock.patch.object(notify, "API", "https://api.example.test"),
                   mock.patch.object(notify, "AUTH", {"Authorization": f"Bearer {TOKEN}"}),
@@ -187,6 +189,66 @@ class SendLoop(unittest.TestCase):
     def test_stops_when_out_of_time(self):
         with mock.patch.object(notify, "BUDGET", -1), self.assertRaises(SystemExit):
             self.run_main([sub(FCM + "a"), sub(FCM + "b")])
+
+    # ---- the note the backup run reads, so nobody is alerted twice (pipeline/plan.py) ----
+    def test_a_finished_send_is_noted(self):
+        import datetime as dt
+        self.run_main([sub(FCM + "a"), sub(FCM + "b")])
+        note = json.loads(self.sent_note.read_text())
+        self.assertEqual(set(note), {"about", "sent_at"})
+        age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(note["sent_at"])
+        self.assertLess(abs(age.total_seconds()), 60)
+        self.assertEqual(list(self.sent_note.parent.glob(".*.tmp")), [])  # no half-written file left behind
+
+    def test_the_note_names_nobody(self):
+        """The repo is public: only the time is written, never an endpoint or how many people signed up."""
+        self.run_main([sub(FCM + "a"), sub(FCM + "b"), sub(FCM + "c")])
+        text = self.sent_note.read_text()
+        self.assertNotIn("fcm", text)
+        self.assertEqual(set(json.loads(text)), {"about", "sent_at"})
+
+    def test_a_day_with_nobody_to_alert_still_counts_as_done(self):
+        for subs in ([], [sub(FCM + "a", lat=0.0, lng=0.0)], [sub("https://attacker.example/x")]):
+            self.sent_note.unlink(missing_ok=True)
+            self.run_main(subs)
+            self.assertTrue(self.sent_note.exists(), subs)
+
+    def test_one_failure_among_successes_still_counts_as_done(self):
+        self.run_main([sub(FCM + "a"), sub(FCM + "b")], self.fail_for(FCM + "a", requests.Timeout("slow")))
+        self.assertTrue(self.sent_note.exists())
+
+    def test_no_note_when_nothing_could_be_sent(self):
+        """Then the backup run must try again."""
+        with self.assertRaises(SystemExit):  # every push failed
+            self.run_main([sub(FCM + "a")], mock.Mock(side_effect=requests.Timeout("slow")))
+        self.assertFalse(self.sent_note.exists())
+        with self.assertRaises(SystemExit):  # the alerts service didn't answer properly
+            self.run_main({"error": "not found"})
+        self.assertFalse(self.sent_note.exists())
+        with mock.patch.object(notify, "BUDGET", -1), self.assertRaises(SystemExit):  # out of time before the first
+            self.run_main([sub(FCM + "a")])
+        self.assertFalse(self.sent_note.exists())
+
+    def test_no_note_when_alerts_arent_set_up(self):
+        with mock.patch.object(notify, "API", ""), redirect_stdout(io.StringIO()):
+            notify.main()
+        self.assertFalse(self.sent_note.exists())
+
+    def test_the_backup_run_reads_the_note_and_stays_quiet(self):
+        import datetime as dt
+        import plan
+        cron = next(c for c, role in plan.SCHEDULES.items() if role == plan.NOTIFY)
+        at = dt.datetime(2026, 12, 21, 21, 45, 40, tzinfo=dt.timezone.utc)   # the exact 3:45 pm trigger
+        late = dt.datetime(2026, 12, 22, 0, 42, tzinfo=dt.timezone.utc)      # GitHub's own run, 6:42 pm
+        with mock.patch.object(plan.cities, "ALERTS_SENT", self.sent_note):
+            before = plan.decide("schedule", cron, **plan._alert_facts(cron, late))
+            notify.note_sent(at)
+            after = plan.decide("schedule", cron, **plan._alert_facts(cron, late))
+            next_day = plan.decide("schedule", cron, **plan._alert_facts(cron, late + dt.timedelta(days=1)))
+        self.assertTrue(before.notify)
+        self.assertFalse(after.notify)
+        self.assertIn("already went out", after.why)
+        self.assertTrue(next_day.notify)  # yesterday's note doesn't silence today's backup
 
 
 @unittest.skipUnless(notify, "pywebpush isn't installed (pip install -r pipeline/requirements.txt)")
