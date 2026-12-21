@@ -121,20 +121,25 @@ def summary(city: cities.City) -> list[str]:
             pass
 
     # Biggest losses: unreadable sites ranked by how many of the city's locations they cover
-    failing = sorted(((v.get("locations", 0), k, v.get("status")) for k, v in sites.items() if v.get("status") != ss.READ_OK), reverse=True)
+    failing = sorted(((v.get("locations", 0), k, v.get("status")) for k, v in sites.items()
+                      if v.get("status") not in (ss.READ_OK, ss.READ_NEEDS_BROWSER)), reverse=True)  # browser-only sites are listed below
     if failing:
         lines += ["", "### Chains we couldn't read (most locations first)", "", "| Site | Locations | Problem |", "| --- | --- | --- |"]
         lines += [f"| {k} | {n} | {s} |" for n, k, s in failing[:10]]
 
     # Readable sites whose pages show no text: they need RENDER_JS=1 (JavaScript-only sites)
-    js_only = sorted(((v.get("locations", 0), k) for k, v in sites.items() if v.get("status") == ss.READ_OK and v.get("js_page") and not v.get("deal_chars")), reverse=True)
+    js_only = sorted(((v.get("locations", 0), k) for k, v in sites.items()
+                      if v.get("status") == ss.READ_NEEDS_BROWSER or (v.get("status") == ss.READ_OK and v.get("js_page") and not v.get("deal_chars"))), reverse=True)
     if js_only:
         lines += ["", f"**JavaScript-only sites with no readable text:** {', '.join(f'{k} ({n})' for n, k in js_only[:8])}. "
                       "The browser step reads these unless the GitHub variable `RENDER_JS` is `0`; if this list stays long, the browser couldn't render them either."]
 
     # Likely duplicates: a hand-added deal (data/manual_deals.json) that the robot now also finds on the website
     manual_path = city.manual_deals
-    manual_ids = {m.get("id") for m in json.loads(manual_path.read_text())} if manual_path.exists() else set()
+    try:  # a hand-edited file: a slip in it must not cost the whole summary (scrape.py reports the slip)
+        manual_ids = {m.get("id") for m in json.loads(manual_path.read_text()) if isinstance(m, dict)}
+    except (OSError, ValueError, TypeError):
+        manual_ids = set()
     names = {r["id"]: r.get("name", "") for r in data["restaurants"]}
     manual = [d for d in data["deals"] if d.get("id") in manual_ids]
     scraped = [d for d in data["deals"] if d.get("id") not in manual_ids]

@@ -131,7 +131,7 @@ Only when deal tips go to the service (`TIPS_ENABLED` above):
 ```bash
 curl -H "Authorization: Bearer YOUR_ADMIN_TOKEN" https://foodish-api.YOURNAME.workers.dev/submissions
 ```
-Add the good ones to `data/manual_deals.json` (copy an existing entry). Use `"brand"` to match all of a chain's branches, or `"locations"` with coordinates for a single spot.
+Add the good ones to `data/manual_deals.json` (copy an existing entry). Use `"brand"` to match all of a chain's branches, or `"locations"` with coordinates for a single spot. Days are numbers in a list (`[3]` is Wednesday; 0 is Sunday, 6 is Saturday) and times look like `"17:00"`. If an entry has a slip in it, the robot leaves that one deal out, publishes the rest, and the run turns red with the entry's name and what to fix.
 
 ## Testing on your computer
 ```bash
