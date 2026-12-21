@@ -29,6 +29,11 @@
   const CITIES = CFG.CITIES;
   const NEAR_KM = 100;
   const MOVED_KM = 0.15;               // the nearby-watch redraws the list after a move this big
+  const NEARBY_KM = 0.4;               // "near a deal": this close to a place with something on now
+  const LOAD_TIMEOUT_MS = 20000;       // a deals download that hasn't finished by now has stalled: offer Try again
+  const REFRESH_AFTER_H = 20;          // deals this old are fetched again (when the tab comes back, or while it stays open)
+  const REFRESH_EVERY_MS = 60 * 60 * 1000; // ...but a tab left open asks at most once an hour
+  const SW_READY_MS = 10000;           // how long to wait for the service worker before giving up on a sign-up
   const cityById = (id) => CITIES.find((c) => c.id === id);
   // Big chains, for the "Include big chains" switch (matched against restaurant names).
   const CHAINS = ["domino", "papa john", "panago", "pizza 73", "pizza hut", "little caesar", "boston pizza", "earls",
@@ -42,6 +47,7 @@
     load: LOAD.LOADING, data: null, byId: new Map(),
     loadSeq: 0,           // each load() gets a number; only the newest one may show its result
     loadError: null,      // why the last load failed (shown only while there are no deals to show)
+    loadAt: 0,            // when the last load() started (a tab left open refreshes at most once an hour)
     stale: false,         // the deals file is over a day old
     loc: null, me: null,
     locNote: null,        // a note about the visitor's location ("Location is off, so…"), for the status line
@@ -85,8 +91,9 @@
     return "all day";
   }
   function daysText(d) {
-    const ds = d.days && d.days.length && d.days.length < 7 ? d.days : null;
-    if (!ds) return "Every day";
+    // the same reading as deal-state.js: day values that aren't 0-6 don't count (a 7 used to crash Details)
+    const ds = [...new Set(Array.isArray(d.days) ? DS.daysOf(d) : [])].sort();
+    if (!ds.length || ds.length === 7) return "Every day";
     if (ds.join() === "1,2,3,4,5") return "Weekdays";
     if (ds.join() === "0,6") return "Weekends";
     return ds.map((x) => DAY_LONG[x].slice(0, 3)).join(", ");
@@ -325,15 +332,27 @@
     if (next === LOAD.READY) {
       state.loadError = null; state.stale = false;
       const g = state.data.generated_at ? new Date(state.data.generated_at) : null;
-      if (g && !isNaN(g)) {
-        const ageH = (Date.now() - g.getTime()) / 36e5;
-        const when = g.toLocaleString("en-CA", { timeZone: DS.zoneFor(city().timezone, g), dateStyle: "medium", timeStyle: "short" });
-        $("updated").textContent = ageH > STALE_AFTER_H ? `Deals last checked ${when.replace(/\.$/, "")}, over a day ago, so some may have changed.` : `Last updated ${when.replace(/\.$/, "")}.`;
-        state.stale = ageH > STALE_AFTER_H;
-      }
+      if (g && !isNaN(g)) noteAge(g);
     }
     renderStatus();
     if (next === LOAD.READY || !state.data) render(); // nothing to show yet: clear the last city's deals
+  }
+  // How old the deals on screen are: the footer line, and the "over a day ago" flag for the status line.
+  function noteAge(g) {
+    const ageH = (Date.now() - g.getTime()) / 36e5;
+    const when = g.toLocaleString("en-CA", { timeZone: DS.zoneFor(city().timezone, g), dateStyle: "medium", timeStyle: "short" });
+    const text = ageH > STALE_AFTER_H ? `Deals last checked ${when.replace(/\.$/, "")}, over a day ago, so some may have changed.` : `Last updated ${when.replace(/\.$/, "")}.`;
+    if ($("updated").textContent !== text) $("updated").textContent = text;
+    state.stale = ageH > STALE_AFTER_H;
+  }
+  // A tab left open and in view: once the deals are old, say so and ask for newer ones (at most once an hour).
+  function keepFresh() {
+    const g = state.data && state.data.generated_at ? new Date(state.data.generated_at) : null;
+    if (!g || isNaN(g)) return;
+    const wasStale = state.stale;
+    noteAge(g);
+    if (state.stale !== wasStale) renderStatus();
+    if (Date.now() - g.getTime() > REFRESH_AFTER_H * 36e5 && Date.now() - state.loadAt > REFRESH_EVERY_MS) load();
   }
   // The status line under the count has one writer. Which message wins is decided in app-state.js.
   let statusKey = "";
@@ -351,27 +370,50 @@
       el.append(" ", b);
     }
   }
+  // A reason we wrote ourselves, safe to show a visitor. Anything else (the browser's own error text, such as
+  // "Unexpected token '<'" when a Wi-Fi sign-in page answers instead of the deals) is shown as "network error".
+  const sayable = (text) => Object.assign(new Error(text), { sayable: true });
+  async function fetchDeals(url, signal) {
+    const res = await fetch(url, signal ? { cache: "no-cache", signal } : { cache: "no-cache" });
+    if (res.status === 404) throw sayable(`${city().name} deals aren't ready yet`);
+    if (!res.ok) throw sayable(`error ${res.status}`);
+    let raw;
+    try { raw = await res.json(); } catch { throw sayable("unexpected reply"); }
+    const usable = AS.usableData(raw); // records the app can't draw are left out; the rest are shown
+    if (!usable) throw sayable("unexpected file");
+    if (usable.dropped) console.warn(`Foodish: left out ${usable.dropped} record(s) of the deals file that couldn't be read`);
+    return usable.data;
+  }
   async function load() {
     if (state.load === LOAD.LOADING && state.data) return;
     const forCity = state.city, seq = ++state.loadSeq;
     const stillWanted = () => seq === state.loadSeq && forCity === state.city; // a newer load or another city wins
+    state.loadAt = Date.now();
     setLoad(LOAD.LOADING);
+    // A connection that stalls never answers and never fails by itself: after 20 s, stop waiting and say so,
+    // so there is a Try again and later refreshes aren't refused while this one hangs.
+    const ctl = typeof AbortController === "function" ? new AbortController() : null;
+    let timer, data;
+    const tooSlow = new Promise((_, reject) => { timer = setTimeout(() => { reject(sayable("it took too long")); if (ctl) ctl.abort(); }, LOAD_TIMEOUT_MS); });
     try {
-      const res = await fetch(city().dataUrl, { cache: "no-cache" });
-      if (!stillWanted()) return;
-      if (res.status === 404) throw new Error(`${city().name} deals aren't ready yet`);
-      if (!res.ok) throw new Error(`error ${res.status}`);
-      const data = await res.json();
-      if (!stillWanted()) return;
-      if (!Array.isArray(data.deals) || !Array.isArray(data.restaurants)) throw new Error("unexpected file");
-      state.data = data;
+      data = await Promise.race([fetchDeals(city().dataUrl, ctl && ctl.signal), tooSlow]);
     } catch (e) {
       if (!stillWanted()) return;
-      setLoad(LOAD.ERROR, navigator.onLine === false ? "you're offline" : e.message || "network error");
+      setLoad(LOAD.ERROR, navigator.onLine === false ? "you're offline" : e && e.sayable ? e.message : "network error");
       return;
+    } finally { clearTimeout(timer); }
+    if (!stillWanted()) return;
+    const before = { data: state.data, byId: state.byId };
+    state.data = data;
+    state.byId = new Map(data.restaurants.map((r) => [r.id, r]));
+    try { setLoad(LOAD.READY); } catch (e) {
+      // The file passed the checks but something in it still couldn't be drawn. Never leave a blank page with
+      // no message: go back to what was showing (or to "couldn't load", with Try again).
+      console.error(e);
+      state.data = before.data; state.byId = before.byId;
+      setLoad(LOAD.ERROR, "unexpected file");
+      if (state.data) render();
     }
-    state.byId = new Map(state.data.restaurants.map((r) => [r.id, r]));
-    setLoad(LOAD.READY);
   }
 
   // ---------- compute ----------
@@ -922,7 +964,8 @@
     const st = alertsState();
     $("alertsDot").hidden = st !== "on";
     $("alertsBtn").setAttribute("aria-label", st === "on" ? "Deal alerts: on" : st === "blocked" ? "Deal alerts: blocked in browser settings" : "Deal alerts: off");
-    if (st !== "on") stopWatch();
+    // allowed again in the browser's settings: the nearby watch starts again without a reload
+    if (st !== "on") stopWatch(); else if (store.get("nearbyWatch", false)) startWatch();
   }
   function syncAlertsUI() {
     const st = alertsState();
@@ -931,7 +974,7 @@
     $("pushBlock").hidden = !(pushSupported || (isIOS && !isStandalone && CFG.VAPID_PUBLIC_KEY));
     $("iosHint").hidden = !(isIOS && !isStandalone && CFG.VAPID_PUBLIC_KEY);
     $("pushDaily").disabled = isIOS && !isStandalone;
-    const msg = AS.alertsMessage(st, $("alertsMsg").textContent); // the "blocked" note comes and goes with the browser setting
+    const msg = AS.alertsMessage(st, $("alertsMsg").textContent, "Notification" in window ? Notification.permission : "unsupported"); // the "blocked" note comes and goes with the browser setting
     if (msg !== $("alertsMsg").textContent) $("alertsMsg").textContent = msg;
   }
   async function registerSW() {
@@ -940,8 +983,17 @@
   }
   // The daily heads-up, network side: sign this browser up with the alerts service (or take it off).
   // Throws if anything fails; the caller decides whether to say so.
+  // A promise that gives up: if `p` hasn't settled after `ms`, it fails with `why`.
+  const within = (p, ms, why) => new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(why)), ms);
+    Promise.resolve(p).then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
   async function pushSubscription(on, spot, cats) {
-    const reg = await registerSW(); await navigator.serviceWorker.ready;
+    // If the service worker can't install (storage full, blocked, a failed download) "ready" never answers.
+    // Waiting forever held both alert switches for the whole visit; now it gives up and the caller says so.
+    const reg = await registerSW();
+    if (!reg) throw new Error("no service worker");
+    await within(navigator.serviceWorker.ready, SW_READY_MS, "service worker not ready");
     let sub = await reg.pushManager.getSubscription();
     if (on) {
       if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(CFG.VAPID_PUBLIC_KEY) });
@@ -1005,8 +1057,8 @@
     if (!pushSupported || alertsState() !== "on" || !store.get("pushDaily", false) || state.alertsBusy) return;
     state.alertsBusy = true;
     try {
-      const reg = (await navigator.serviceWorker.getRegistration()) || (await registerSW());
-      if (reg && (await reg.pushManager.getSubscription())) return;
+      const reg = (await within(navigator.serviceWorker.getRegistration(), SW_READY_MS, "service worker not ready")) || (await registerSW());
+      if (reg && (await within(reg.pushManager.getSubscription(), SW_READY_MS, "service worker not ready"))) return;
       await pushSubscription(true, state.me || store.get("lastLoc", null) || cityCentre(), pushCatsList());
     } catch { /* quiet */ } finally { state.alertsBusy = false; }
   }
@@ -1027,24 +1079,33 @@
     }, () => {}, { enableHighAccuracy: false, maximumAge: 60000 });
   }
   function stopWatch() { if (state.watchId != null) navigator.geolocation.clearWatch(state.watchId); state.watchId = null; }
+  // Deals on now within 400 m that haven't been announced today: ONE notification for all of them (the wording
+  // is AS.nearbyAlert). The visitor's own choices apply: big chains off means no chain alerts, and the "only
+  // these kinds" box narrows these alerts as well as the daily one.
   async function checkNearby() {
-    if (!state.data || !("Notification" in window) || Notification.permission !== "granted") return;
-    const now = nowLocal(), todayKey = now.date, seen = store.get("seen", {});
-    for (const d of state.data.deals) {
-      if (DS.dealState(d, now) !== ST.ON_NOW) continue;
-      for (const id of d.restaurant_ids || []) {
-        const r = state.byId.get(id); if (!r || km(state.me, r) > 0.4) continue;
-        const key = `${todayKey}:${d.id}`;
-        if (seen[key]) continue;
-        seen[key] = 1;
-        const reg = await navigator.serviceWorker?.getRegistration();
-        const body = `${r.name} is ${Math.round(km(state.me, r) * 1000)} m away${d.price ? " · " + d.price : ""}`;
-        if (reg) reg.showNotification(`Deal nearby: ${d.title}`, { body, icon: "icon-192.png", tag: key, data: { url: location.href } });
-        else new Notification(`Deal nearby: ${d.title}`, { body });
-      }
-    }
+    if (!state.data || !state.me || !("Notification" in window) || Notification.permission !== "granted") return;
+    const now = nowLocal(), todayKey = now.date, kinds = pushCatsList();
+    const seen = store.get("seen", {});
     Object.keys(seen).forEach((k) => { if (!k.startsWith(todayKey)) delete seen[k]; });
+    const found = [];
+    for (const d of state.data.deals) {
+      if (seen[`${todayKey}:${d.id}`] || DS.dealState(d, now) !== ST.ON_NOW || !AS.wantedKind(kinds, d.categories)) continue;
+      const near = (d.restaurant_ids || []).map((id) => state.byId.get(id)).filter((r) => r && (state.chains || !isChain(r.name)))
+        .map((r) => ({ r, dist: km(state.me, r) })).filter((x) => x.dist <= NEARBY_KM).sort((a, b) => a.dist - b.dist)[0];
+      if (near) found.push({ d, r: near.r, dist: near.dist });
+    }
+    found.sort((a, b) => a.dist - b.dist);
+    // written down before waiting on anything, so two position fixes in a row can't announce the same deals twice
+    for (const f of found) seen[`${todayKey}:${f.d.id}`] = 1;
     store.set("seen", seen);
+    const note = AS.nearbyAlert(found.map((f) => ({ title: f.d.title, price: f.d.price, place: f.r.name, metres: Math.round(f.dist * 1000) })));
+    if (!note) return;
+    let reg = null;
+    try { reg = await within(navigator.serviceWorker.getRegistration(), SW_READY_MS, "service worker not ready"); } catch { /* no service worker: a plain notification */ }
+    // one tag a day: a later alert takes the earlier one's place instead of piling up
+    const opts = { body: note.body, icon: "icon-192.png", tag: `nearby-${todayKey}`, renotify: true };
+    if (reg) reg.showNotification(note.title, { ...opts, data: { url: location.href } });
+    else new Notification(note.title, opts);
   }
 
   // ---------- submit ----------
@@ -1091,9 +1152,13 @@
   // One reader (AS.parseLink) and one writer (AS.buildLink), both in app-state.js, used on opening and on back/forward.
   const linkRules = (today) => ({ cityIds: CITIES.map((c) => c.id), radii: RADII, today });
   let applyingLink = false; // while back/forward puts the filters back, don't write the address
+  // Which city an address means, and whether it was chosen (rule: AS.cityFromLink). The app writes the city into
+  // the address itself, with a note in the history entry; a city the visitor never chose stays unlocked.
+  const linkCity = (f) => AS.cityFromLink(f, history.state, CITIES.map((c) => c.id));
   function readLinkFilters() {
     const f = AS.parseLink(location.search, linkRules());
-    if (f.city) { state.city = f.city; state.cityLocked = true; }
+    const c = linkCity(f);
+    if (c.city) { state.city = c.city; state.cityLocked = c.locked; }
     if (f.cat) state.cat = f.cat;
     state.day = AS.normalizeDay(f.day, nowLocal().day);
     if (f.onNow) state.onNow = true;
@@ -1101,20 +1166,27 @@
     if (f.radius != null) state.radius = f.radius;
     if (f.q) state.q = f.q;
     if (f.look) state.lookForced = f.look;
+    return !!c.city; // did the address (or this history entry's note) name a city?
   }
   let linkSearch = null; // location.search as last synced here (onPopState ignores pops that didn't change it)
   function writeLinkFilters() {
     if (applyingLink) return;
     const qs = AS.buildLink({ city: state.city, cityLocked: state.cityLocked, cat: state.cat, day: state.day, onNow: state.onNow,
-      view: state.view, radius: state.radius, q: state.q, look: state.lookForced }, { defaultCity: CFG.DEFAULT_CITY, savedRadius: store.get("radius", 5) });
+      view: state.view, radius: state.radius, q: state.q, look: state.lookForced }, { savedRadius: store.get("radius", 5) });
     const url = location.pathname + (qs ? "?" + qs : "") + location.hash;
     // Switching to the map, another day or a category is a step the back button should undo;
     // typing a search or changing the distance just updates the address. The step is remembered even when
     // the address is already right (the page as opened), so the first switch is a step too.
     const step = AS.historyStep(state);
-    if (url === location.pathname + location.search + location.hash) { state.histStep = step; linkSearch = location.search; return; }
-    if (state.histStep != null && step !== state.histStep) history.pushState({ foodish: step }, "", url);
-    else history.replaceState(history.state, "", url);
+    const note = AS.linkNote({ step, city: state.city, cityLocked: state.cityLocked }); // which city, and was it chosen
+    if (url === location.pathname + location.search + location.hash) {
+      // The address is already right: only the note may need writing (the page as opened has none yet).
+      const n = history.state;
+      if (!n || n.city !== note.city || n.chosen !== note.chosen || n.foodish !== note.foodish) history.replaceState(note, "", url);
+      state.histStep = step; linkSearch = location.search; return;
+    }
+    if (state.histStep != null && step !== state.histStep) history.pushState(note, "", url);
+    else history.replaceState(note, "", url);
     state.histStep = step;
     linkSearch = location.search;
   }
@@ -1125,8 +1197,9 @@
     const f = AS.parseLink(location.search, linkRules());
     applyingLink = true;
     try {
-      const cityId = f.city || CFG.DEFAULT_CITY; // no city= in the address means the default city
-      if (cityId !== state.city) { setCity(cityId, { locked: !!f.city }); relocate(); }
+      // The city this entry showed: named in the address, or in the entry's note (a plain address names none).
+      const c = linkCity(f), cityId = c.city || state.city;
+      if (cityId !== state.city || c.locked !== state.cityLocked) { setCity(cityId, { locked: c.locked }); relocate(); }
       state.cat = f.cat;
       state.day = AS.normalizeDay(f.day, nowLocal().day);
       state.onNow = f.onNow;
@@ -1173,8 +1246,8 @@
   function init() {
     const lastCity = store.get("city", null);
     if (cityById(lastCity)) state.city = lastCity;
-    readLinkFilters();
-    if (!cityById(lastCity) && !state.cityLocked) state.city = cityFromClock();
+    const cityNamed = readLinkFilters();
+    if (!cityById(lastCity) && !cityNamed) state.city = cityFromClock();
     window.addEventListener("popstate", onPopState);
     $("cityName").textContent = city().name;
     setCity(state.city);
@@ -1252,10 +1325,12 @@
       syncAlertsBadge();
       applyLook();
       const g = state.data && Date.parse(state.data.generated_at);
-      if (state.load === LOAD.ERROR || (g && Date.now() - g > 20 * 36e5)) load(); else render();
+      if (state.load === LOAD.ERROR || (g && Date.now() - g > REFRESH_AFTER_H * 36e5)) load(); else render();
     });
     if (navigator.permissions?.query) {
-      navigator.permissions.query({ name: "geolocation" }).then((p) => (p.state === "granted" ? locate({ quiet: true }) : setFallbackLocation()), () => setFallbackLocation());
+      // Location already allowed: draw from the last spot straight away, then move when the fix arrives
+      // (the page used to stay empty until the phone answered, up to 20 s).
+      navigator.permissions.query({ name: "geolocation" }).then((p) => { setFallbackLocation(); if (p.state === "granted") locate({ quiet: true }); }, () => setFallbackLocation());
     } else setFallbackLocation();
     if (state.view === "map") setView("map");
     load();
@@ -1263,6 +1338,7 @@
     setInterval(() => {
       if (document.hidden) return;
       if (Date.now() - state.lastScroll > 60000 && wantedLook() !== state.look) applyLook();
+      keepFresh();
       render();
     }, 60 * 1000);
   }

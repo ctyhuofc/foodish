@@ -294,8 +294,12 @@ html[data-look="night"] .foot .fine, html[data-look="night"] .foot .hint, html[d
 /* ---------- map ---------- */
 .map-pane { display: none; position: relative; }
 body.view-map .map-pane { display: block; }
-body.view-map .list, body.view-map .foot, body.view-map .hero, body.view-map .days-phone, body.view-map .cats-row { display: none; }
-body.view-map .cats-row.on-map { display: block; margin-top: 0; padding: 4px 0; border-bottom: 1px solid var(--rule); }
+/* Phones and tablets only: the map takes the page. A wide screen always shows the list beside the map, so a
+   shared ?view=map link opened on a laptop (or a tablet turned sideways) keeps its list, count and footer. */
+@media (max-width: 1023px) {
+  body.view-map .list, body.view-map .foot, body.view-map .hero, body.view-map .days-phone, body.view-map .cats-row { display: none; }
+  body.view-map .cats-row.on-map { display: block; margin-top: 0; padding: 4px 0; border-bottom: 1px solid var(--rule); }
+}
 .map { position: relative; isolation: isolate; z-index: 0; height: calc(100vh - 64px - 64px - 53px); height: calc(100dvh - 64px - 64px - 53px); min-height: 360px; background: var(--ground); }
 html[data-look="night"] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(200deg) brightness(.75) saturate(.6); }
 html[data-look="day"] .map .leaflet-tile-pane { filter: grayscale(1) sepia(.12) contrast(.9) brightness(1.03); }
