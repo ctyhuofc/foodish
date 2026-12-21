@@ -23,6 +23,10 @@ try:
     from cryptography.hazmat.primitives import serialization  # noqa: E402
     from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 except ImportError:
+    # On a computer without the alert packages these tests are skipped. On GitHub that would be a silent
+    # hole (every alert test "passing" by not running), so there a missing package is an error.
+    if os.environ.get("CI"):
+        raise
     notify = None
 
 TOKEN = "secret-admin-token-for-tests"

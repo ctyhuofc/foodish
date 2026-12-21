@@ -212,6 +212,11 @@ def link_websites(rows: list[dict], brand_sites: dict) -> int:
             for k in {name_key(r.get("brand")), name_key(r["name"])} - {""}:
                 listed[k].append(r["website"])
     known = {k: shared_site(urls) for k, urls in listed.items()}
+    # Websites nobody on OpenStreetMap vouches for: every place that lists one got it as a guess from Overture.
+    # A branch that is given such a site here is marked as a guess too, so scrape.py still checks that the
+    # site really is theirs (confirmed_site). Unmarked, the copy made the check skip the whole site.
+    vouched = {_host(r["website"]) for r in rows if r.get("website") and r.get("website_source") != "overture"}
+    guessed = {_host(r["website"]) for r in rows if r.get("website") and r.get("website_source") == "overture"} - vouched
     # The owner's own list wins over what branches on OpenStreetMap agree on: anyone can edit OpenStreetMap,
     # so three made-up "Dairy Queen" entries listing another site must not repoint every Dairy Queen.
     chosen = {k: s for k, s in ((k, norm_site(v)) for k, v in brand_sites.items()) if s}
@@ -224,6 +229,8 @@ def link_websites(rows: list[dict], brand_sites: dict) -> int:
                     break  # branches agree on a site the owner's list doesn't name: change nothing
                 if known.get(k) and _odd_one_out(r["website"], known[k], keys, listed[k]):
                     r["website"] = known[k]
+                    if k not in chosen and _host(known[k]) in guessed:
+                        r["website_source"] = "overture"
                     filled += 1
                     break
             continue
@@ -233,6 +240,8 @@ def link_websites(rows: list[dict], brand_sites: dict) -> int:
             site = chosen.get(k) or known.get(k)
             if site:
                 r["website"] = site
+                if k not in chosen and _host(site) in guessed:
+                    r["website_source"] = "overture"  # a copy of a guess is still a guess (the owner's list isn't)
                 filled += 1
                 break
     return filled

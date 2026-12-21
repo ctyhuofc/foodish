@@ -170,9 +170,21 @@ before the deals file is built, so a failure while publishing can't throw away p
 such a page's read status is `too slow` or `too large`. No more pages of a site are opened after 90 s on it.
 Only public web addresses are opened: a link or redirect to a private or local address (127.0.0.1, 10.x, 169.254.169.254, `localhost`)
 is `address not allowed`; redirects are followed one at a time, at most 5 (`too many redirects`), each checked and its robots.txt asked.
+A local address in disguise counts too (`2130706433` and `0x7f.1` both mean 127.0.0.1: `numeric_host()`), and after
+connecting, the address the answer really came from is checked again, because a name can be made to answer "public"
+when it is checked and "local" a moment later when it is used.
+**robots.txt** is read the way the standard (RFC 9309) says, by `pipeline/robots.py`: `*` and `$` in rules are
+understood, the most specific rule wins (Allow on a tie), only rules for FoodishBot or for everyone apply, and a file
+saved from Windows Notepad (which starts with an invisible mark) is read whole. Python's built-in reader, used until
+Dec 2026, did none of that. On 400 live sites with deals, 159 use `*` or `$`; the change altered the answer for one
+address (a PDF menu its site asks robots not to open).
 A robots.txt that answers with a server error or is too slow, twice in a row, means "don't read this site today" (`robots.txt unavailable`,
 the internet's standard RFC 9309); none at all (an answer in the 400s) or more than 5 redirects allows everything. These sites are `unreachable`, not `blocked`:
 their deals are kept, and go after 14 days as usual.
+A PDF menu is read by a separate copy of the script that gets no secrets and is stopped after 30 s (reading a PDF is
+pure computing, which a time limit inside the same program can't interrupt).
+A site that has moved to a new name has its deal pages opened at the new name (`moved_to` in the report); a link to
+a part of the page already open (`#specials` on a one-page site) isn't opened again.
 JavaScript-only pages open in a separate, sandboxed browser that gets no secrets and is stopped after 60 s. A website or an AI deal the robot can't make sense of is
 skipped for the day (the site counts as unreachable, the deal is dropped); it doesn't stop the city. Cached deals whose `valid_until` has passed are now
 dropped when publishing; they used to linger until the website changed.
@@ -204,8 +216,8 @@ and 6 am Edmonton time. The 3.5-hour limit is for days the exact trigger misses:
 latest send is 7:45 pm in Edmonton (6:45 pm Vancouver, 8:45 or 9:45 pm Toronto); later than that,
 the day is skipped. A manual `notify` or `all` always sends, whatever the note says.
 
-Search pages and the health summary run on every run. An unknown cron or task is an error, not a
-silent no-op (a time `daily.yml` used to list, `RETIRED` in `plan.py`, does nothing). `tests/test_plan.py` checks the table against a copy of the old workflow logic and that
+Search pages and the health summary run on every run. An unknown cron, task or event is an error, not a
+silent no-op or a full run (only `schedule` and `workflow_dispatch` are planned) (a time `daily.yml` used to list, `RETIRED` in `plan.py`, does nothing). `tests/test_plan.py` checks the table against a copy of the old workflow logic and that
 `daily.yml` and `SCHEDULES` list the same crons.
 
 ## 4. Robot health

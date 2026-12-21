@@ -16,6 +16,7 @@ foodish/
 │   │                      fills missing websites from chain branches, brand_sites.json and Overture Maps
 │   ├── overture.py        Overture Maps places: websites OpenStreetMap is missing (needs duckdb)
 │   ├── scrape.py          daily: reads their websites, extracts deals, publishes deals.json
+│   ├── robots.py          reads each site's robots.txt (which pages robots may open)
 │   ├── llm.py             the AI step (Claude or Grok API — your choice)
 │   ├── pages.py           daily: search-friendly deal pages + sitemap.xml
 │   ├── health.py          daily: health check shown on each GitHub run's Summary

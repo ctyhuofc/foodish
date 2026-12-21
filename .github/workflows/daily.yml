@@ -62,13 +62,19 @@ jobs:
         run: python pipeline/plan.py
 
       # Cities come from cities.json. The plan lists which ones need each job this run.
+      # The two long steps have their own time limits, well inside the job's 240 minutes (the longest so far:
+      # 8 and 87 minutes). A step that runs out of time fails, and the steps after it still run, so the cities
+      # that finished are saved. If the whole job ran out of time instead, GitHub would skip the save and
+      # every city's work for the day would be lost.
       - name: Discover restaurants (weekly, and for a newly added city)
         if: steps.plan.outputs.discover == 'true'
+        timeout-minutes: 45
         run: python pipeline/discover.py ${{ steps.plan.outputs.discover_cities }}
 
       - name: Scrape deals (daily)
         # runs even if discovery failed for one city: the others still get fresh deals
         if: ${{ !cancelled() && steps.plan.outputs.scrape == 'true' }}
+        timeout-minutes: 160
         env:
           LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'anthropic' }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}

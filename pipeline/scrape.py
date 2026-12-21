@@ -29,7 +29,6 @@ import socket
 import subprocess
 import threading
 import time
-import urllib.robotparser
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -41,6 +40,7 @@ from bs4 import BeautifulSoup
 
 import cities
 import deal_state as ds  # shared deal-timing rules (spec/deal-states.json)
+import robots  # robots.txt, read as the standard says
 import site_state as ss  # the per-site lifecycle: unchanged / extracted / deferred_budget / ...
 import llm  # llm.requests_made: every request sent to the AI, for the limits below
 from llm import PROMPT_VERSION, UnreadableReply, extract_deals
@@ -51,6 +51,7 @@ BOT = "FoodishBot"  # the name robots.txt rules are matched against
 UA = "Mozilla/5.0 (compatible; FoodishBot/1.0; +https://www.foodish.ca/bot)"
 HEADERS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8", "Accept-Language": "en-CA,en;q=0.8"}
 REASONS = {}  # url -> why it couldn't be read (for the diagnostics report)
+LANDED = {}   # url -> the address its page really came from, when the site sent us on (moved to a new name)
 # Happy hours go by other names: "aperitivo" (Oretta), "Stock Hour" (STOCK Bar), "social hour", "apéro".
 # So a link to "…-hour" (not "hours", the opening-hours page) or "aperitivo" counts as a deal link, and a
 # menu page is read too (last, if there's room), because that's where PDF menus are usually linked from.
@@ -148,6 +149,34 @@ def public_ip(text) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
+def numeric_host(host):
+    """Browsers (and the system's own lookup) read some odd-looking hosts as plain IPv4 addresses:
+    2130706433, 0x7f000001, 127.1 and 0177.0.0.1 are all 127.0.0.1. Returns the address such a host means
+    ("127.0.0.1"), "" if it looks numeric but isn't a valid address, or None if it is an ordinary name."""
+    parts = host.split(".")
+    if not re.fullmatch(r"\d+|0[xX][0-9a-fA-F]*", parts[-1]):
+        return None  # a name: the browsers' rule is that only a numeric last part makes it an address
+    if len(parts) > 4:
+        return ""
+    numbers = []
+    for part in parts:
+        try:
+            if re.fullmatch(r"0[xX][0-9a-fA-F]*", part):
+                numbers.append(int(part[2:] or "0", 16))
+            elif re.fullmatch(r"0[0-7]+", part):
+                numbers.append(int(part, 8))
+            elif re.fullmatch(r"\d+", part):
+                numbers.append(int(part))
+            else:
+                return ""
+        except ValueError:
+            return ""
+    if any(n > 255 for n in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
+        return ""
+    value = numbers[-1] + sum(n << (8 * (3 - i)) for i, n in enumerate(numbers[:-1]))
+    return str(ipaddress.IPv4Address(value))
+
+
 _addresses = {}  # host name -> its addresses, looked up once per run
 
 
@@ -176,6 +205,9 @@ def check_address(url, lookup=_lookup):
         ipaddress.ip_address(host.split("%")[0])
         addresses = {host}  # a bare IP address
     except ValueError:
+        odd = numeric_host(host)  # 2130706433, 0x7f.1: an address in disguise
+        if odd is not None and not (odd and public_ip(odd)):
+            raise FetchStopped(ADDRESS_NOT_ALLOWED) from None
         if lookup is None:
             return
         try:
@@ -186,6 +218,15 @@ def check_address(url, lookup=_lookup):
             raise requests.exceptions.ConnectionError(f"no address for {host}")
     if not all(public_ip(a) for a in addresses):
         raise FetchStopped(ADDRESS_NOT_ALLOWED)
+
+
+def connected_to(r):
+    """The address a response really came from ("93.184.216.34"), or None if that can't be told
+    (the tests' fake downloads, or a connection that has already been handed back)."""
+    try:
+        return r.raw.connection.sock.getpeername()[0]
+    except Exception:  # noqa: BLE001  no such thing on a fake or finished response
+        return None
 
 
 def download(url, limit, want=lambda r: True, deadline=FETCH_SECONDS, clock=time.monotonic, opener=None,
@@ -206,6 +247,13 @@ def download(url, limit, want=lambda r: True, deadline=FETCH_SECONDS, clock=time
         if clock() - start > deadline:
             raise FetchStopped(TOO_SLOW)
         r = (opener or requests.get)(url, headers=HEADERS, timeout=TIMEOUTS, stream=True, allow_redirects=False)
+        peer = connected_to(r)
+        if peer and not public_ip(peer):
+            # The name was checked above, but it is looked up a second time to connect, and a hostile name
+            # can answer differently the second time (a public address first, then 127.0.0.1). So the
+            # address actually connected to is checked too, before a byte of the answer is read or followed.
+            r.close()
+            raise FetchStopped(ADDRESS_NOT_ALLOWED)
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
             r.close()
             url = urljoin(url, r.headers["location"])
@@ -316,22 +364,23 @@ def robots_rules(url):
 
 def _read_robots(base):
     """One try at `base`'s robots.txt: its rules, or the reason it can't be used (see robots_rules)."""
-    rp = urllib.robotparser.RobotFileParser()
     try:  # download() itself doesn't ask about robots.txt here, so this never loops back
         r, body = bounded(download, base + "/robots.txt", ROBOTS_BYTES, want=lambda r: r.status_code == 200,
                           truncate=True)
-        if r.status_code == 200:
-            rp.parse(as_text(body, requests.utils.get_encoding_from_headers(r.headers)).splitlines())
-        elif 400 <= r.status_code < 500:
-            rp.parse([])
-        else:
-            return ROBOTS_UNAVAILABLE
+        if r.status_code == 200:  # read as the standard says, * and $ included (pipeline/robots.py)
+            if body.startswith(b"\xef\xbb\xbf"):
+                # Saved from Windows Notepad: an invisible mark comes first, and it says the file is UTF-8
+                # whatever the server claims. Left in, it hid the first line and every rule under it.
+                return robots.parse(body[3:].decode("utf-8", "replace"))
+            return robots.parse(as_text(body, requests.utils.get_encoding_from_headers(r.headers)))
+        if 400 <= r.status_code < 500:
+            return robots.parse("")
+        return ROBOTS_UNAVAILABLE
     except Exception as e:  # noqa: BLE001
         why = why_unread(e)
         if why != TOO_MANY_REDIRECTS:
             return why if why in (CANT_CONNECT, "SSL error", ADDRESS_NOT_ALLOWED) else ROBOTS_UNAVAILABLE
-        rp.parse([])  # RFC 9309: past five redirects, treat it as if there were no robots.txt
-    return rp
+        return robots.parse("")  # RFC 9309: past five redirects, treat it as if there were no robots.txt
 
 
 def allowed(url):
@@ -376,7 +425,7 @@ def get_pdf(url):
         if not body.startswith(b"%PDF"):
             REASONS[url] = "not a PDF"
             return None
-        text = bounded(pdf_text, body)
+        text = pdf_text_apart(body)
     except Exception as e:  # noqa: BLE001  a broken or hostile PDF is skipped, never a crash
         REASONS[url] = why_unread(e)
         return None
@@ -400,6 +449,24 @@ def pdf_text(body: bytes) -> str:
     return re.sub(r"\n\s*\n+", "\n", text).strip()[:PDF_CHARS]
 
 
+PDF_SECONDS = 30  # a PDF's first pages take a fraction of a second to read; one that takes this long is stopped
+
+
+def pdf_text_apart(body: bytes) -> str:
+    """pdf_text(), run by a separate copy of this script that is stopped for good after PDF_SECONDS.
+    Reading a PDF is pure computing: a helper thread (bounded) can't be stopped while it computes, so one
+    crafted PDF kept a processor busy for the rest of the run and slowed every other site down. The copy
+    gets the browser's bare settings: no AI key, no GitHub token."""
+    try:
+        done = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--pdf-text"], input=body,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=browser_env(), timeout=PDF_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise FetchStopped(TOO_SLOW) from None
+    if done.returncode != 0:
+        raise ValueError("unreadable PDF")
+    return done.stdout.decode("utf-8", "replace")[:PDF_CHARS]
+
+
 def get(url):
     if not allowed(url):
         REASONS[url] = robots_reason(url)
@@ -416,6 +483,8 @@ def get(url):
         if "html" not in ctype and not (_maybe_html(ctype) and looks_like_html(body)):
             REASONS[url] = f"not a web page ({ctype.split(';')[0] or 'unknown type'})"
             return None
+        if isinstance(getattr(r, "url", None), str) and r.url.startswith("http") and r.url != url:
+            LANDED[url] = r.url  # we were sent on: the page's links belong to this address, not the one asked for
         if "charset" in ctype.lower():
             encoding = requests.utils.get_encoding_from_headers(r.headers)
         else:  # the page's own <meta charset>, else a guess from the bytes
@@ -459,7 +528,8 @@ def browser_may_load(url) -> bool:
     try:
         ipaddress.ip_address(host.split("%")[0])
     except ValueError:
-        return True  # a name, not an address
+        odd = numeric_host(host)  # the browser reads 2130706433 or 0x7f.1 as 127.0.0.1
+        return True if odd is None else bool(odd) and public_ip(odd)  # None: a name, not an address
     return public_ip(host)
 
 
@@ -639,6 +709,14 @@ def _own_part(url) -> str:
     return p.path + ("?" + p.query if p.query else "")
 
 
+def _same_page(a, b) -> bool:
+    """Two addresses of the same page: http or https, with or without www, a closing slash or a #part."""
+    def key(url):
+        p = urlparse(url)
+        return domain(url), p.path.rstrip("/"), p.query
+    return key(a) == key(b)
+
+
 def candidate_links(html, base):
     soup = BeautifulSoup(html, "html.parser")
     out, menus = [], []
@@ -649,6 +727,8 @@ def candidate_links(html, base):
                 continue
             if re.search(r"\.(pdf|jpg|jpeg|png|zip)$", urlparse(href).path, re.I):
                 continue
+            if _same_page(href, base):
+                continue  # "#specials" on a one-page site: the page we already have, not another to open
         except ValueError:  # a link that isn't an address at all (http://[oops): skip it, keep the site
             continue
         label = a.get_text(" ", strip=True) + " " + _own_part(href)
@@ -726,6 +806,7 @@ def passing_trouble(reason) -> bool:
 
 def read_site(site, info, clock=time.monotonic):
     started = clock()
+    listed = site  # the address on the restaurant list: what run_city knows this site by
     home = get(site)
     if not home:  # OpenStreetMap links often point at an old location page: fall back to the home page
         p = urlparse(site)
@@ -750,7 +831,15 @@ def read_site(site, info, clock=time.monotonic):
     info["status"] = ss.READ_OK
     info["home_chars"] = len(visible_text(home))
     pages = [(site, visible_text(home))]
-    _full_text[site] = pages[0][1][:200_000]
+    # Filed under the listed address. After a fall-back to the home page it used to be filed under the home
+    # page's address, where run_city never looked, so the "is this really their website?" check
+    # (confirmed_site) only saw the few deal lines instead of the whole page.
+    _full_text[listed] = pages[0][1][:200_000]
+    # A site that has moved sends us on to its new name. Its links are on the new name, so they are read
+    # from there; judged against the old one, every link looked like another website and none was opened.
+    site = LANDED.get(site, site)
+    if domain(site) != domain(pages[0][0]):
+        info["moved_to"] = site
     pdfs = pdf_links(home, site)
     for link in candidate_links(home, site):
         if clock() - started > SITE_SECONDS:  # a slow site: what we have is enough for today
@@ -759,7 +848,7 @@ def read_site(site, info, clock=time.monotonic):
         html = get(link)
         if html:
             pages.append((link, visible_text(html)))
-            _full_text[site] = (_full_text.get(site, "") + "\n" + pages[-1][1])[:400_000]
+            _full_text[listed] = (_full_text.get(listed, "") + "\n" + pages[-1][1])[:400_000]
             pdfs += [p for p in pdf_links(html, link) if p not in pdfs]
         elif passing_trouble(REASONS.get(link)):
             info["partial"] = REASONS[link]  # one of its pages didn't load today (see run_city)
@@ -775,7 +864,7 @@ def read_site(site, info, clock=time.monotonic):
         if text:
             info["pdfs"] = info.get("pdfs", 0) + 1
             blocks.append(f"### PAGE: {link}\n" + text[:6000])
-            _full_text[site] = (_full_text.get(site, "") + "\n" + text)[:400_000]
+            _full_text[listed] = (_full_text.get(listed, "") + "\n" + text)[:400_000]
         elif passing_trouble(REASONS.get(link)):
             info["partial"] = REASONS[link]
         time.sleep(0.5)
@@ -941,9 +1030,10 @@ def clean_deal(d, site_url, page_text=None, today=None):
     if vu and vf and vf > vu:
         vf = None
     description = (d.get("description") or "").strip()[:240] or None
-    if names_a_link(f"{title}\n{description or ''}", site_url):
-        return None  # a link, email or @handle in the text: possibly written to steer the AI (see WEB_ADDRESS)
     price = (d.get("price") or "").strip()[:12] or None
+    price_unit = (d.get("price_unit") or "").strip()[:20] or None
+    if names_a_link(f"{title}\n{description or ''}\n{price or ''}\n{price_unit or ''}", site_url):
+        return None  # a link, email or @handle in any text the app shows: possibly written to steer the AI (see WEB_ADDRESS)
     if page_text is not None:
         if price and not price_on_page(price, page_text):
             return None
@@ -953,7 +1043,7 @@ def clean_deal(d, site_url, page_text=None, today=None):
         "title": title,
         "description": description,
         "price": price,
-        "price_unit": (d.get("price_unit") or "").strip()[:20] or None,
+        "price_unit": price_unit,
         "days": days,
         "start": t(d.get("start")),
         "end": t(d.get("end")),
@@ -1603,6 +1693,9 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--pdf-text"]:  # the separate copy that reads one PDF (see pdf_text_apart)
+        sys.stdout.buffer.write(pdf_text(sys.stdin.buffer.read()).encode("utf-8", "replace"))
+        sys.exit(0)
     if sys.argv[1:2] == ["--render-page"]:  # the separate copy that runs the browser (see render_js)
         render_page(sys.argv[2], sandbox="--no-sandbox" not in sys.argv[3:])
     else:
