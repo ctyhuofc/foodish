@@ -9,11 +9,11 @@ changes it, and the test that pins it down. If you're changing behaviour, change
 | 2 | Website lifecycle (one site, one daily run) | `pipeline/site_state.py`, used by `pipeline/scrape.py` | `tests/test_site_state.py` |
 | 3 | Run plan (what a workflow run does) | `pipeline/plan.py`, used by `.github/workflows/daily.yml` | `tests/test_plan.py` |
 | 4 | Robot health (is the robot broken?) | `pipeline/health.py --gate` (last workflow step) | `tests/test_plan.py` |
-| 5 | App data loading | `site/app.js` `setLoad()` / `load()` | browser check (see below) |
-| 6 | App location | `site/app.js` `setLocation()` | browser check |
-| 7 | Alerts | rule: `site/app-state.js` `alertsState()`; applied by `site/app.js` `syncAlertsBadge()`; `worker/worker.js` | `tests/app-state.test.mjs`, browser check |
-| 8 | Filters ↔ address bar | `site/app-state.js` `parseLink()` / `buildLink()`, used by `site/app.js` `readLinkFilters()`, `onPopState()`, `writeLinkFilters()` | `tests/app-state.test.mjs`, browser check |
-| 9 | City (which city's deals are showing) | `site/app.js` `setCity()`; list in `cities.json` | `tests/test_cities.py`, browser check |
+| 5 | App data loading | `site/app.js` `setLoad()` / `load()`; which records can be drawn: `site/app-state.js` `usableData()` | `tests/app.test.mjs`, `tests/app-state.test.mjs`, browser check (see below) |
+| 6 | App location | `site/app.js` `setLocation()` | `tests/app.test.mjs`, browser check |
+| 7 | Alerts | rules: `site/app-state.js` `alertsState()`, `alertsMessage()`, `nearbyAlert()`; applied by `site/app.js` `syncAlertsBadge()`, `checkNearby()`; `worker/worker.js` | `tests/app-state.test.mjs`, `tests/app.test.mjs`, browser check |
+| 8 | Filters ↔ address bar | `site/app-state.js` `parseLink()` / `buildLink()` / `cityFromLink()`, used by `site/app.js` `readLinkFilters()`, `onPopState()`, `writeLinkFilters()` | `tests/app-state.test.mjs`, `tests/app.test.mjs`, browser check |
+| 9 | City (which city's deals are showing) | `site/app.js` `setCity()`; list in `cities.json` | `tests/test_cities.py`, `tests/app.test.mjs`, browser check |
 | 10 | Look (Daylight or Blue Hour) | `site/sky.js` `lookAt()`, applied by `site/app.js` `applyLook()` | `tests/sky.test.mjs`, browser check |
 | 11 | Status line (the one line under the count) | `site/app-state.js` `statusLine()`, shown by `site/app.js` `renderStatus()` | `tests/app-state.test.mjs`, browser check |
 | 12 | Smaller app machines: chosen day, panels, map card, list expanders, submit form, daily-alert sign-up | `site/app-state.js` + `site/app.js` (see below) | `tests/app-state.test.mjs`, browser check |
@@ -245,18 +245,31 @@ is not this: a new city waits on it for a few days, and that isn't a broken robo
 
 | Machine | States | Changes via | Notes |
 |---|---|---|---|
-| Data | `loading` → `ready` \| `error`; `error` → `loading` | `setLoad()` | Retry button; retries when back online or when the tab reopens; a failed refresh keeps the deals already shown; "last checked … over a day ago" when deals are 36 h+ old. Each `load()` is numbered and only the newest may show its result. While there are no deals for the shown city (switching city, or a failed first load) the list, street, categories and map card are empty: another city's deals are never shown |
-| Location | `locating` → `precise` \| `last_known` \| `default` \| `away` | `setLocation()` | The location label is derived from the state. `away` = we know where the visitor is, but it's far from the shown city, so distances are from its centre. A second tap while `locating` does nothing; if the browser never answers, it falls back after 20 s (a position that arrives later still counts). The nearby-watch goes through `applyPosition()` too, but only for the first precise fix or a move of more than 150 m |
-| Alerts | `off` \| `on` \| `blocked` (derived, never stored twice) | `AS.alertsState()` → `syncAlertsBadge()` | `blocked` = the visitor asked for alerts but the browser now refuses; nearby-watch stops. The "blocked" note under the switches comes and goes with the browser setting (`AS.alertsMessage()`); other notes stay. One change at a time: a double tap doesn't start a second sign-up |
+| Data | `loading` → `ready` \| `error`; `error` → `loading` | `setLoad()` | Retry button; retries when back online or when the tab reopens; a failed refresh keeps the deals already shown; "last checked … over a day ago" when deals are 36 h+ old. Each `load()` is numbered and only the newest may show its result. While there are no deals for the shown city (switching city, or a failed first load) the list, street, categories and map card are empty: another city's deals are never shown. A download that hasn't finished after 20 s has stalled: it ends as a failed load ("it took too long", with Try again), so later refreshes aren't refused while it hangs. Records the app can't draw (a deal whose `days` isn't a list, a place with no position…) are left out by `AS.usableData()` and the rest are shown; if drawing still fails, the deals already on screen stay (or the failed-load message shows), never a blank page. The reason shown is always one of our own ("error 503", "unexpected reply", "network error"), never the browser's error text. A tab left open and in view asks again once the deals are 20 h old, at most hourly, and shows the "over a day ago" note when it becomes true |
+| Location | `locating` → `precise` \| `last_known` \| `default` \| `away` | `setLocation()` | The location label is derived from the state. `away` = we know where the visitor is, but it's far from the shown city, so distances are from its centre. A second tap while `locating` does nothing; if the browser never answers, it falls back after 20 s (a position that arrives later still counts). The nearby-watch goes through `applyPosition()` too, but only for the first precise fix or a move of more than 150 m. On opening with location already allowed, the list is drawn from the last spot (or the city centre) straight away and moves when the fix arrives |
+| Alerts | `off` \| `on` \| `blocked` (derived, never stored twice) | `AS.alertsState()` → `syncAlertsBadge()` | `blocked` = the visitor asked for alerts but the browser now refuses; nearby-watch stops. The "blocked" note under the switches comes and goes with the browser setting (`AS.alertsMessage()`); other notes stay. One change at a time: a double tap doesn't start a second sign-up. The "blocked" note also stays for a visitor refused on their very first tap (nothing is switched on yet, so the state is `off`): it goes when the browser allows notifications. When notifications are allowed again, the nearby-watch restarts without a reload. "Near a deal" sends ONE notification per position fix for every deal newly within 400 m (`AS.nearbyAlert()`), follows the "Include big chains" switch and the "only these kinds" box, and never announces a deal twice in a day |
 | Submit | `idle` → `sending` → `sent` \| `error`; or `email` (tips go by email) | `setSubmit()` | Send is off only while `sending`; the words are in `AS.submitView()` |
-| Filters | in the address bar | `AS.parseLink()` (one reader, used on opening and on back/forward) / `AS.buildLink()` (one writer) | `?city=toronto&cat=wings&day=3&now=1&view=map&km=1&q=tacos`: shareable, and opens the app in that state. Back/forward puts all of it back (city, category, day, on-now-only, search, distance, view). Map, day and category are back-button steps; search and distance just update the address. `?look=day` / `?look=night` previews a look and is never saved. Unknown values are ignored |
+| Filters | in the address bar | `AS.parseLink()` (one reader, used on opening and on back/forward) / `AS.buildLink()` (one writer) | `?city=toronto&cat=wings&day=3&now=1&view=map&km=1&q=tacos`: shareable, and opens the app in that state. Back/forward puts all of it back (city, category, day, on-now-only, search, distance, view). Map, day and category are back-button steps; search and distance just update the address. `?look=day` / `?look=night` previews a look and is never saved. Unknown values are ignored. The city is written when it was chosen (link or picker) and whenever the address says anything else, in every city alike, so a copied "wings" link opens the same city for whoever gets it; the plain address with nothing chosen stays plain ("Foodish, wherever you are"). Because the app writes the city itself, each address it writes carries a note in the browser's history entry (`AS.linkNote()`: which city, and whether it was chosen); reload, a restored tab and back/forward read it (`AS.cityFromLink()`), so a city nobody chose is never mistaken for a link. A city in an address with no note (a link opened fresh, a bookmark) is a choice |
 | Status line | `error` > `loading` > `note` > `stale` > `none` | `AS.statusLine()` → `renderStatus()` (the only writer of `#status`) | Most important wins: a failed load with nothing to show (with Try again), then "Loading…" with nothing to show, then a location note ("Location is off, so…"), then "last checked over a day ago". A location note lasts until the next locate or a precise fix |
 | Chosen day | `null` (today, live) \| 0–6 (a schedule) | `AS.normalizeDay()`, at the top of `render()` | A chosen day that has become today (open past midnight, or another city's clock) turns back into the live today view |
 | On now only | `?now=1` hides later and all-day deals | `state.onNow` | A "Showing only what's on now. Show everything" button turns it off |
 | Panels | `null` \| `city` \| `search` | `setPanel()` | One open at a time. Escape closes it and returns to its button; a click elsewhere closes the city picker. The search row opens when a search is in the address |
 | Map card | a place selected \| none \| dismissed | `state.sel`, `state.selDismissed` | Desktop opens the card for the first place on now, unless the visitor closed it (close button or a click on the map). Choosing a place, or changing city, category, day or distance, lets it open again |
 | List expanders | "Details" and "Show more" choices | `resetList()` | Reset together on a new city, category or day, and on back/forward (not on an in-page jump such as a street building). Tapping a building whose row isn't shown yet opens the shortened lists first |
-| Daily-alert sign-up | switch on + browser signed up \| switch on + sign-up lost | `reconcilePush()` on opening | If the browser lost its sign-up (site data cleared, expired) while alerts are allowed, it signs up again quietly; if that fails nothing is shown and the next open tries again |
+| Daily-alert sign-up | switch on + browser signed up \| switch on + sign-up lost | `reconcilePush()` on opening | If the browser lost its sign-up (site data cleared, expired) while alerts are allowed, it signs up again quietly; if that fails nothing is shown and the next open tries again. Waiting for the service worker is limited to 10 s: if it never becomes ready, the switch goes back to off with "Couldn't set up daily alerts", and both switches work again (they used to stay dead for the visit) |
+
+**Map view on a wide screen.** On phones and tablets (under 1024 px) the map view takes the page and
+hides the list, count and footer. A wide screen always shows the list beside the map, whatever the
+address says: a shared `?view=map` link opened on a laptop, or a tablet turned sideways, keeps
+everything (the hiding rule in `styles.css` is inside `@media (max-width: 1023px)`).
+
+**Offline copy.** `sw.js` asks the network first and uses the saved copy when there is no connection,
+and also when the host answers "try later" (429) or with a server error (500 and up). Other answers
+(a 404, a map tile from another site) are passed on as they are.
+
+**The app in tests.** `tests/app.test.mjs` runs the real `app.js` in a pretend browser
+(`tests/pretend-browser.mjs`: blank elements, a clock and timers the test controls, a fetch the test
+answers). It has no layout or CSS, so how things look still needs the browser check.
 
 Debug in the browser console: `__foodish.state`, `__foodish.alertsState()`, `__foodish.statusLine({...})`, `__foodish.setPanel("city")`.
 
@@ -282,7 +295,7 @@ data file, the centre, the clock and the labels together. The cities are data: `
 ```mermaid
 stateDiagram-v2
     direction LR
-    [*] --> from_link: ?city=vancouver (locked)
+    [*] --> from_link: ?city=vancouver opened fresh (locked)
     [*] --> last_used: the city used last time
     [*] --> default_city: first visit
     last_used --> by_location: visitor is within 100 km of another city
@@ -294,6 +307,11 @@ stateDiagram-v2
 
 - **Locked** (link or picker): the visitor's location no longer switches the city. If they're far from
   it, the location state is `away` and distances are measured from that city's centre.
+- **A link, or just the address the app wrote?** The app puts the city in the address whenever a filter
+  is there (machine 8). Reloading that address, or coming back to it with Back, is not `from_link`:
+  the history entry's note says whether the city was chosen, and an unchosen city goes on following
+  the visitor (`last_used --> by_location`). Before, Vancouver and Toronto regulars who had never
+  picked a city were locked to it on the next reload.
 - Visitors more than 100 km from every city stay on the current one and are told Foodish isn't in
   their area yet.
 - The robot treats cities independently: the run plan (machine 3) is decided per city from that city's

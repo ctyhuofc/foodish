@@ -29,7 +29,7 @@ place that changes it. Change the machine, not a copy of its logic.
 ## Check your work
 ```bash
 python -m unittest discover -s tests     # Python: deal rules, site lifecycle, run plan, health gate
-node --test tests/*.test.mjs            # Browser rules: same deal cases as Python, the look, the app's rules (app-state)
+node --test tests/*.test.mjs            # Browser rules: same deal cases as Python, the look, the app's rules (app-state), the app itself in a pretend browser (app)
 python pipeline/plan.py --event schedule --schedule "47 11 * * *"   # what a run would do
 python pipeline/health.py                # summary of the latest robot run
 ```
