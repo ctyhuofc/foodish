@@ -127,6 +127,12 @@ Re-run step 4 whenever `worker/worker.js` changes.
 
 The service only stores sign-ups that point at a real browser push service (Google for Chrome, Android, Samsung Internet and other Chromium browsers; Mozilla for Firefox; Microsoft for Edge on Windows; Apple for Safari and iPhone) with proper keys, so a fake sign-up can't hold up everyone else's alert. The daily send also tries each subscriber on its own (10 seconds each, 10 minutes in all), removes junk and expired sign-ups, and ends its log with a line like `120 subscribers · 95 alerts sent · 2 expired removed · 1 skipped (bad sign-up) · 1 failed (Timeout 1)`. The step only turns red when there were alerts to send and none got through (usually a wrong `VAPID_PRIVATE_KEY`).
 
+**Limits that keep the service inside Cloudflare's free plan** (50 storage calls per request, 1,000 new or changed stored items a day; checked against Cloudflare's documentation in Dec 2026):
+- The robot reads the sign-up list in pages of 500, so the list works at any length. (It used to take one storage call per sign-up. By Cloudflare's documented limit that stops working at about the 50th sign-up, and then nobody gets an alert.)
+- Sign-ups are only accepted from the Foodish app's own address, one sender gets 30 tries an hour, and at most 5,000 sign-ups are stored (`MAX_SIGNUPS` in `worker/worker.js`: raise it when the real number gets near). Someone refused sees the app's usual "Couldn't set up daily alerts right now. Please try again later."
+- The hourly count lives in the service's memory, not in storage: nothing about a visitor's address is kept, and it stops one computer looping, not a determined attacker with many addresses. Cloudflare's own limit of 1,000 new items a day still applies on a day like that.
+- If the robot can't read the list, its message says whose problem it is: "check ADMIN_TOKEN and API_URL" for a wrong password or address, "a problem of its own" when the service or its storage is having trouble (it tries three times first).
+
 ### Reviewing submitted deals
 Only when deal tips go to the service (`TIPS_ENABLED` above):
 ```bash

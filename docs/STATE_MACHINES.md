@@ -230,6 +230,16 @@ Alert subscriptions (worker): `subscribed` → `unsubscribed` (visitor turns it 
 (`notify.py` removes it when the push service answers 404/410). Admin endpoints stay locked unless
 `ADMIN_TOKEN` is set.
 
+A sign-up is `refused` (nothing stored) when it doesn't come from the app's own address (403), when
+that sender has had 30 tries this hour (429), when 5,000 are already stored (503), or when it isn't a
+real browser sign-up (400). Signing up again with nothing changed is accepted without a new write.
+What the service answers says whose problem it is: 4xx for the sender's, 503 for its own (storage
+trouble); it used to say "400 bad request" for both. `notify.py` reads the list in pages
+(`GET /subscriptions?paged=1`, then `&cursor=…` until the cursor is empty), tries a page three times,
+and also accepts the one plain list an older copy of the service sends. If a later page can't be
+read, the people already read still get their alert; with nothing sent, the day doesn't count as
+done and the backup run tries again (section 3).
+
 ## 9. City
 
 Which city's deals are showing. One value (`state.city`), changed only by `setCity()`, which swaps the
