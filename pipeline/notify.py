@@ -45,6 +45,9 @@ API = _api_url().rstrip("/")
 AUTH = {"Authorization": f"Bearer {os.environ.get('ADMIN_TOKEN', '')}"}
 SEND_TIMEOUT = 10        # seconds per push service call
 BUDGET = 10 * 60         # seconds for all the sends together, well inside the workflow's time limit
+LIST_TRIES = 3           # times to ask for a page of sign-ups before giving up on it
+LIST_WAIT = 5            # seconds between those tries
+MAX_PAGES = 100          # pages of sign-ups to follow (500 each); far more than the service will store
 
 # The push services real browsers use; same list as worker/worker.js (tests/test_notify.py checks they match).
 PUSH_HOSTS = ["fcm.googleapis.com"]
@@ -96,26 +99,80 @@ def _number(x):
 
 
 def _unsubscribe(endpoint):
-    """Ask the worker to forget a sign-up. A failure here never stops the run."""
+    """Ask the worker to forget a sign-up. A failure here never stops the run.
+    The admin token goes along so the service doesn't count this clean-up against its hourly limit."""
     try:
-        requests.post(f"{API}/unsubscribe", json={"endpoint": endpoint}, timeout=15)
+        requests.post(f"{API}/unsubscribe", json={"endpoint": endpoint}, headers=AUTH, timeout=15)
     except Exception:  # noqa: BLE001
         pass
 
 
+class _ListTrouble(Exception):
+    """A page of sign-ups couldn't be read; the text says why, in one line (never the token or the reply's headers)."""
+
+
+def _why(code):
+    """What an error answer from the alerts service means, in words the owner can act on."""
+    if code in (401, 403, 404):  # the service answers "not found" to a wrong or missing password
+        return f"the alerts service said {code} (check ADMIN_TOKEN and API_URL)"
+    if code == 400:  # the service from before Dec 2026 says this for its own trouble too
+        return ("the alerts service said 400. An older copy of the service says that when its own storage fails, or when "
+                "the list has grown too long for it: update it (GitHub → Actions → Set up alerts service → Run workflow)")
+    return (f"the alerts service had a problem of its own (it said {code}). ADMIN_TOKEN and API_URL are fine; "
+            "this usually clears by itself")
+
+
+def _page(cursor):
+    """One page of sign-ups, as the service sent it. Trouble that may pass is tried again a couple of times."""
+    params = {"paged": "1", **({"cursor": cursor} if cursor else {})}
+    why = ""
+    for attempt in range(LIST_TRIES):
+        if attempt:
+            time.sleep(LIST_WAIT)
+        try:
+            r = requests.get(f"{API}/subscriptions", headers=AUTH, params=params, timeout=30)
+            r.raise_for_status()
+            return r.json()
+        except requests.HTTPError as e:
+            why = _why(e.response.status_code)
+            if e.response.status_code in (401, 403, 404):
+                break  # asking again won't change a wrong password or address
+        except (requests.RequestException, ValueError) as e:
+            why = type(e).__name__
+    raise _ListTrouble(why)
+
+
 def fetch_subscriptions():
-    """The stored sign-ups, or stop with a one-line reason (never the token or the reply's headers)."""
-    try:
-        r = requests.get(f"{API}/subscriptions", headers=AUTH, timeout=30)
-        r.raise_for_status()
-        subs = r.json()
-    except requests.HTTPError as e:
-        sys.exit(f"Couldn't read alert sign-ups: the alerts service said {e.response.status_code} (check ADMIN_TOKEN and API_URL).")
-    except (requests.RequestException, ValueError) as e:
-        sys.exit(f"Couldn't read alert sign-ups: {type(e).__name__}.")
-    if not isinstance(subs, list):
-        sys.exit("Couldn't read alert sign-ups: the alerts service didn't send a list.")
-    return subs
+    """The stored sign-ups, and whether that is all of them: (list, True or False).
+
+    The service sends them in pages ({"subscriptions": [...], "cursor": ...}) and this follows the cursor to
+    the end, so the list can be any length. A service from before pages sends one plain list: that works too.
+    If the first page can't be read, the run stops with a one-line reason. If a later one can't, the people
+    already read still get their alert and the second value is False."""
+    subs, cursor, seen = [], None, set()
+    for _ in range(MAX_PAGES):
+        try:
+            data = _page(cursor)
+        except _ListTrouble as e:
+            if not subs:
+                sys.exit(f"Couldn't read alert sign-ups: {e}.")
+            print(f"::warning title=Only part of the sign-up list could be read::{e}.")
+            return subs, False
+        if isinstance(data, list):
+            return subs + data, True
+        page = data.get("subscriptions") if isinstance(data, dict) else None
+        if not isinstance(page, list):
+            if not subs:
+                sys.exit("Couldn't read alert sign-ups: the alerts service didn't send a list.")
+            return subs, False
+        subs += page
+        cursor = data.get("cursor")
+        if not cursor:
+            return subs, True
+        if not isinstance(cursor, str) or cursor in seen:
+            return subs, False  # going round in circles: stop with what there is
+        seen.add(cursor)
+    return subs, False
 
 
 def km(a_lat, a_lng, b_lat, b_lng):
@@ -182,7 +239,7 @@ def main():
         todays += still_to_come(data["deals"], now)
     today = ds.now_in().date
 
-    subs = fetch_subscriptions()
+    subs, whole_list = fetch_subscriptions()
     sent = gone = skipped = 0
     failed = {}  # error type -> how many
     started, left = time.monotonic(), 0
@@ -219,10 +276,12 @@ def main():
     nfail = sum(failed.values())
     why = " (" + ", ".join(f"{k} {v}" for k, v in sorted(failed.items())) + ")" if failed else ""
     print(f"{len(subs)} subscribers · {sent} alerts sent · {gone} expired removed · {skipped} skipped (bad sign-up)"
-          f" · {nfail} failed{why}" + (f" · {left} not tried (out of time)" if left else ""))
+          f" · {nfail} failed{why}" + (f" · {left} not tried (out of time)" if left else "")
+          + ("" if whole_list else " · the rest of the sign-up list couldn't be read"))
     # Red only when nothing at all got through although there were alerts to send: one bad sign-up
-    # mustn't turn the daily run red, but a broken key or a push outage should.
-    if sent == 0 and (nfail or left):
+    # mustn't turn the daily run red, but a broken key or a push outage should. A list that couldn't be
+    # read to the end counts the same way: with nothing sent, there may well have been alerts to send.
+    if sent == 0 and (nfail or left or not whole_list):
         sys.exit("No alerts could be sent today.")  # no note: the backup run tries again
     note_sent()
 
