@@ -1247,7 +1247,7 @@ def site_deals(sites: dict, cache: dict, city_today: str, places: list[str]):
                 twin["restaurant_ids"] += [x for x in ids if x not in twin["restaurant_ids"]]
                 continue
             d = {kk: vv for kk, vv in d.items() if kk != "applies_to"}
-            d.update(id=f"{k}-{i}", restaurant_ids=ids, verified_at=cache[k].get("ok_at"))
+            d.update(id=f"{k}-{i}", restaurant_ids=ids, verified_at=ss.last_seen(cache[k]))
             first.setdefault(says, []).append((k, d))
             deals.append(d)
     return deals, elsewhere, not_ours
@@ -1435,6 +1435,9 @@ def run_city(city, args):
         h = fingerprint(text) if text is not None else None
         if h:
             keep_fingerprint(entry, text, h)
+        if entry.get("ok_at") and "seen_at" not in entry:
+            # saved before "seen_at" existed: start from the last day its page loaded, the old meaning
+            entry["seen_at"] = entry["ok_at"]
         step = ss.next_step(
             readable=text is not None, fingerprint=h, has_deal_words=looks_like_deal(text),
             entry=entry, prompt_version=PROMPT_VERSION, stale_before=stale_before,
@@ -1500,6 +1503,8 @@ def run_city(city, args):
             # KEEP (deferred): the new fingerprint isn't saved, so tomorrow's run tries the AI again
             # (deferred_ai_backoff and deferred_nothing_new: once the pause is over)
         report[k]["outcome"] = outcome
+        if outcome in ss.SEEN_TODAY:
+            entry["seen_at"] = TODAY  # "last seen on their site": not moved on for a site that is only waiting
     ai_stopped = breaker.stopped_with
 
     usage[month] = own_usage + calls  # AI requests sent this month, including ones that failed
@@ -1512,7 +1517,10 @@ def run_city(city, args):
     outcomes = collections.Counter(v.get("outcome") for v in report.values())
     print("Outcomes:", ", ".join(f"{n}× {o}" for o, n in outcomes.most_common()))
     write_whole(city.report, json.dumps(
-        {"date": TODAY, "city": city.id, "ai_calls": calls, "ai_stopped": ai_stopped, "status_counts": dict(status),
+        {"date": TODAY, "city": city.id, "ai_calls": calls, "ai_stopped": ai_stopped,
+         # the month's budget is one for all cities; health.py says so when it is used up
+         "ai_month": {"month": month, "used": used_this_month + calls, "limit": monthly_cap, "run_limit": max_calls},
+         "status_counts": dict(status),
          "outcome_counts": {o: outcomes.get(o, 0) for o in ss.OUTCOMES}, "sites": report}, indent=1, ensure_ascii=False))
     # Saved here, before publishing: today's AI answers and the month's count are paid for, so nothing that
     # goes wrong below (a typo in a hand-edited file once did) may throw them away.

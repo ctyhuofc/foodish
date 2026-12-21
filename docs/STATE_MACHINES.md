@@ -118,6 +118,14 @@ change. New AI instructions are tried at once. A page whose deal words disappear
 day, and one that can't be loaded still counts toward "gone". In Nov and Dec 2026 about 240 such sites
 used 40% of the month's AI calls, the budget ran out mid-month, and no changed website was read until the 1st.
 
+**"Last seen on their site".** Each published deal carries `verified_at`, and the app adds "May be out
+of date: last seen on their site …" once that is 30 days old. It is the last day the robot *knew* what the
+site said (`seen_at` on the cache entry, `site_state.last_seen()`): the outcomes in `SEEN_TODAY`, which are
+`unchanged`, `extracted` and `no_deals`. A site that is only waiting (changed but not read yet, paused, or
+not loading) keeps its old date. Until Dec 2026 the date moved on whenever the page loaded, read or not,
+so the note could never appear for a deal the robot hadn't re-read. Entries saved before `seen_at` existed
+start from the last day their page loaded.
+
 **One website, several restaurants.** `scrape.group_sites()` decides what is read and whose deals they are.
 A website with one business (a chain included: same name or brand) is read once and filed under its
 domain, as always. A website shared by different restaurants (a restaurant group, an airport, a campus) is
@@ -206,6 +214,15 @@ silent no-op (a time `daily.yml` used to list, `RETIRED` in `plan.py`, does noth
 `health.py --gate`. If today's refresh didn't finish, or the AI step stopped (bad key, no credit), the
 run turns red and GitHub emails the owner, with the fix in the error. Before this, a run with a dead
 AI key still showed a green tick (that happened every day from 22 Oct to 8 Nov 2026).
+
+`healthy` → `budget used up` → `healthy` on the 1st. The month's AI budget (`MONTHLY_LLM_CALLS`, one for
+all cities) is written into each report (`ai_month`). The run that uses the last of it turns red **once**,
+saying nothing new is read until the 1st and how to raise the limit. Later runs that month make no AI
+calls, so they are green with a yellow warning instead of a daily email. The Summary says the same at
+the top of each city, warns from the 5th of the month if the pace so far would use the budget up early,
+and counts the deals that come from websites not confirmed today. In Nov and Dec 2026 the budget ran out
+mid-month and every run stayed green for two weeks. Today's own limit (`MAX_LLM_CALLS` per city per run)
+is not this: a new city waits on it for a few days, and that isn't a broken robot.
 
 ## 5–8, 11–12. The app (`site/app.js`, rules in `site/app-state.js`)
 

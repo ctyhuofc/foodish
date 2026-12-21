@@ -167,11 +167,13 @@ Run the tests: `python -m unittest discover -s tests && node --test tests/*.test
 - **Getting them onto foodish.ca:** nothing to do. www.foodish.ca is this repo's `site/` folder, published by GitHub Pages (`.github/workflows/pages.yml`) after every daily run, so the pages, `sitemap.xml` and `robots.txt` go live with the deals.
 - After they're live, add the site in [Google Search Console](https://search.google.com/search-console) and submit `https://www.foodish.ca/sitemap.xml`.
 - Need to rebuild just the pages? Actions → *Foodish daily update* → Run workflow → task `pages`.
-- Each run's **Summary** page on GitHub (Actions → the run) shows a short health check: deals published, % of websites read, the big chains we can't read, AI usage this month, and hand-added deals the robot now finds itself.
+- Each run's **Summary** page on GitHub (Actions → the run) shows a short health check: deals published, % of websites read, the big chains we can't read, AI usage this month (with a warning if the month's budget is used up, or will be at the pace so far), how many deals come from websites the robot couldn't confirm today, and hand-added deals the robot now finds itself.
 - Hosting somewhere other than foodish.ca? Set the GitHub variable `SITE_URL`.
 
 ## Notes
 - Times are Edmonton time. Alberta has stayed on UTC-6 year-round since November 2026, so the UTC times in `daily.yml` now land at the same local time all year. The app and the robot use that fixed offset, because many phones' time-zone data still expect a November clock change.
 - If the AI step stops working (a bad or replaced key, no credit), the daily run now turns **red** and GitHub emails you, with the fix in the error message. Deals already on the site are kept.
+- If the month's AI budget (`MONTHLY_LLM_CALLS`) is used up, the run that used the last of it turns **red** once, so you hear about it. Until the 1st, websites that change keep their old deals; the runs are green again with a yellow warning. To keep reading that month, raise the variable (Settings → Secrets and variables → Actions → Variables).
+- A deal's "last seen on their site" date only moves on when the robot has read the site or found its page unchanged. The app adds "May be out of date" to a deal after 30 days without that.
 - Deals the robot can't re-confirm for 14 days (site down/changed) are dropped automatically. Hand-added deals with a `valid_until` date expire on their own.
 - The starter data is 4 real Edmonton wing nights reported in August 2026; the Canadian Brewhouse and Brewsters ones appear once step 3 has located their branches.

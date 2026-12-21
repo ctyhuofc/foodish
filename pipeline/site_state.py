@@ -31,6 +31,12 @@ different order on each visit, a date, a rotating banner. Each "change" used to 
 (in Nov-Dec 2026 about 240 such sites used 40% of the AI budget, which ran out mid-month). `nothing_new()`
 counts AI reads in a row that found the same deals as before ("quiet" on the site's entry); after
 QUIET_AFTER of them the site is read once every QUIET_DAYS instead.
+
+"Last seen on their site" (each deal's `verified_at`, which the app turns into "May be out of date" after
+30 days) is the last day the robot KNEW what the site said: an outcome in SEEN_TODAY. A site that is only
+waiting (its page changed and nobody has read it yet, or it couldn't be loaded) keeps its old date. Until
+Dec 2026 the date moved on whenever the page merely loaded, so a deal the robot hadn't re-read for weeks
+still looked fresh: 667 of 2,748 deals on 20 Dec, while the AI budget was used up.
 """
 from __future__ import annotations
 
@@ -47,6 +53,9 @@ DEFERRED_NOTHING_NEW = "deferred_nothing_new"
 OUTCOMES = (UNCHANGED, EXTRACTED, NO_DEALS, UNREACHABLE, GONE, BLOCKED, DEFERRED_BUDGET, AI_ERROR, DEFERRED_AI_STOPPED,
             DEFERRED_AI_BACKOFF, DEFERRED_NOTHING_NEW)
 RETRY_TOMORROW = (DEFERRED_BUDGET, AI_ERROR, DEFERRED_AI_STOPPED)
+# Today the robot knows what the site says: the page is the one it read before, or the AI has just read it,
+# or there is nothing deal-like on it. Every other outcome leaves the "last seen" date where it was.
+SEEN_TODAY = (UNCHANGED, EXTRACTED, NO_DEALS)
 
 # After an unreadable AI reply, wait this many days before asking about the same text again:
 # 3 after the first failure, 14 once it has failed more than once in a row.
@@ -104,6 +113,12 @@ def next_step(*, readable: bool, fingerprint: str | None, has_deal_words: bool, 
     if not budget_left:
         return Step(DEFERRED_BUDGET, KEEP)
     return Step(None, CALL_AI)
+
+
+def last_seen(entry: dict) -> str | None:
+    """The date to publish as a deal's `verified_at`: when the robot last knew what this site said.
+    ("ok_at", the last day the page loaded, is only for entries saved before "seen_at" existed.)"""
+    return entry.get("seen_at") or entry.get("ok_at")
 
 
 def ai_failed(previous: dict | None, fingerprint: str, prompt_version: int, today: str) -> dict:
