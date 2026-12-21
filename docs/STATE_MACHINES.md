@@ -215,6 +215,11 @@ silent no-op (a time `daily.yml` used to list, `RETIRED` in `plan.py`, does noth
 run turns red and GitHub emails the owner, with the fix in the error. Before this, a run with a dead
 AI key still showed a green tick (that happened every day from 22 Oct to 8 Nov 2026).
 
+Two more ways a run could read nothing and stay green are now red too: almost no website loading
+(under a quarter of a city's 20+ sites, when about 80% is normal: the robot's own connection), and the AI
+failing 10 times in a row with differently worded errors (`AIBreaker`, `ANY_ERROR_LIMIT`; before, only
+3 identical errors in a row stopped it, and a failed connection words itself differently each time).
+
 `healthy` → `budget used up` → `healthy` on the 1st. The month's AI budget (`MONTHLY_LLM_CALLS`, one for
 all cities) is written into each report (`ai_month`). The run that uses the last of it turns red **once**,
 saying nothing new is read until the 1st and how to raise the limit. Later runs that month make no AI

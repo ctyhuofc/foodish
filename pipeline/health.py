@@ -41,6 +41,9 @@ def price_num(p):
     return float(m.group()) if m else None
 
 
+MANY_SITES, FEW_READ_PERCENT = 20, 25  # a city with 20+ websites where under a quarter loaded: the robot's own trouble
+
+
 def month_budget(report: dict) -> dict | None:
     """The month's AI budget as of this report: {"month", "used", "limit", "spent", "resumes"}, or None for a
     report from before the budget was written into it. It is one budget for all cities (MONTHLY_LLM_CALLS)."""
@@ -76,6 +79,13 @@ def gate(report: dict, today: set[str]) -> str | None:
     if report.get("date") not in today:
         return (f"Today's deal refresh didn't finish (the latest report is from {report.get('date', 'never')}). "
                 "Open this run's 'Scrape deals' step to see the error.")
+    status = report.get("status_counts") or {}
+    sites, read = sum(status.values()), status.get(ss.READ_OK, 0)
+    if sites >= MANY_SITES and read * 100 < sites * FEW_READ_PERCENT:
+        # normally about 80% load; next to none means the trouble is on the robot's side, not the restaurants'
+        return (f"Almost no website could be read today ({read} of {sites}), so nothing new was picked up. That usually "
+                "means GitHub's connection or the robot itself had trouble, not the restaurants. Deals already on the "
+                "site are kept. If tomorrow's run is red too, open this run's 'Scrape deals' step to see the errors.")
     stopped = report.get("ai_stopped")
     if not stopped:
         return budget_ran_out_today(report)

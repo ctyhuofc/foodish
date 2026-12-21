@@ -70,6 +70,7 @@ QUIET_DAYS = 7
 KEEP, REUSE, CLEAR, CALL_AI = "keep", "reuse", "clear", "call_ai"
 
 SAME_ERROR_LIMIT = 3  # stop calling the AI after this many identical errors in a row
+ANY_ERROR_LIMIT = 10  # or this many errors in a row of any kind (a failed connection words itself differently each time)
 
 # Whether a site could be read today ("status" in report.json, before the outcome above is decided).
 # Other statuses are free-text errors ("error 404", "timeout", ...). These values are in old reports: don't change them.
@@ -166,10 +167,13 @@ class AIBreaker:
     "The same way" ignores the quoted reply in "unreadable AI reply: ..." (error_kind). A call that works
     starts the count again, so a few odd websites spread through a run can't stop the AI for everyone:
     only three different sites in a row (each already asked twice) getting unreadable replies can, and
-    that means the AI itself is misbehaving."""
+    that means the AI itself is misbehaving.
+    ANY_ERROR_LIMIT failures in a row stop it too, whatever they say: a connection that can't be made
+    names a different internal address in every message, so those never looked "the same", every site
+    was tried (and counted against the budget), and the run ended with a green tick."""
 
-    def __init__(self, limit: int = SAME_ERROR_LIMIT):
-        self.limit, self.errors, self.stopped_with = limit, [], None
+    def __init__(self, limit: int = SAME_ERROR_LIMIT, any_limit: int = ANY_ERROR_LIMIT):
+        self.limit, self.any_limit, self.errors, self.stopped_with = limit, any_limit, [], None
 
     @property
     def stopped(self) -> bool:
@@ -178,7 +182,7 @@ class AIBreaker:
     def failure(self, message: str) -> None:
         self.errors.append(error_kind(message))
         tail = self.errors[-self.limit:]
-        if len(tail) == self.limit and len(set(tail)) == 1:
+        if (len(tail) == self.limit and len(set(tail)) == 1) or len(self.errors) >= self.any_limit:
             self.stopped_with = message  # the full message: health.py reads it for the fix to suggest
 
     def success(self) -> None:

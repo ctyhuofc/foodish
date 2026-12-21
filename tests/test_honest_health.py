@@ -182,6 +182,46 @@ class TheMonthsBudget(FakeCity):
         self.assertFalse(health.month_budget({"ai_month": {"month": "2026-12", "used": 0, "limit": 0}})["spent"])
 
 
+class ADayNothingCouldBeRead(unittest.TestCase):
+    TODAY = {"2026-12-16"}
+
+    def report(self, ok, down, **more):
+        return {"date": "2026-12-16", "ai_calls": 0, "ai_stopped": None, "status_counts": {"ok": ok, "timeout": down}, **more}
+
+    def test_almost_no_website_loaded(self):
+        for ok, down in ((0, 908), (3, 905), (200, 700)):
+            msg = health.gate(self.report(ok, down), self.TODAY)
+            self.assertIn(f"({ok} of {ok + down})", msg)
+            self.assertIn("Deals already on the site are kept", msg)
+
+    def test_an_ordinary_day_is_green(self):
+        for ok, down in ((721, 174), (2297, 540), (3092, 1113), (500, 500), (230, 670)):   # the first three: 21 Dec 2026
+            self.assertIsNone(health.gate(self.report(ok, down), self.TODAY), (ok, down))
+
+    def test_a_tiny_or_brand_new_city_is_not_judged(self):
+        self.assertIsNone(health.gate(self.report(0, 19), self.TODAY))
+        self.assertIsNone(health.gate(self.report(0, 0), self.TODAY))
+        self.assertIsNone(health.gate({"date": "2026-12-16"}, self.TODAY))
+
+    def test_the_ai_failing_on_every_site_stops_and_turns_red_whatever_the_errors_say(self):
+        """A connection that can't be made words its error differently each time (it names an internal address)."""
+        b = ss.AIBreaker()
+        for n in range(9):
+            b.failure(f"HTTPSConnectionPool(host='api.example', port=443): Max retries exceeded (object at 0x7f{n:04x})")
+            self.assertFalse(b.stopped, n)
+        b.failure("HTTPSConnectionPool(host='api.example', port=443): Max retries exceeded (object at 0x7fffff)")
+        self.assertTrue(b.stopped)
+        self.assertIn("kept failing", health.gate(self.report(700, 200, ai_stopped=b.stopped_with), self.TODAY))
+
+    def test_failures_spread_through_a_run_dont_stop_it(self):
+        b = ss.AIBreaker()
+        for n in range(40):
+            for m in range(9):
+                b.failure(f"odd reply {n}-{m}")
+            b.success()
+        self.assertFalse(b.stopped)
+
+
 class TheSummary(FakeCity):
     def summary(self):
         return "\n".join(health.summary(self.city))
