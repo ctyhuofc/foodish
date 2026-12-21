@@ -17,6 +17,50 @@ test("spec lists exactly the states the code returns", () => {
   assert.deepEqual(new Set(Object.keys(spec.states)), new Set(Object.values(ds.STATES)));
 });
 
+// How a deal's values are read ("reading" and "values" in the spec): the same list the Python side runs.
+const READERS = { time: ds.toMins, date: ds.dateOf, days: (v) => ds.daysOf({ days: v }), start: ds.startOf, "day before": ds.dayBefore };
+test("every spec value is read the way the spec says", () => {
+  for (const v of spec.values) {
+    assert.equal(JSON.stringify(READERS[v.read](v.value)), JSON.stringify(v.as), `${v.read} ${JSON.stringify(v.value)}`);
+  }
+  assert.deepEqual(new Set(spec.values.map((v) => v.read)), new Set(Object.keys(READERS)));
+});
+test("a deal with no days at all runs every day; unreadable days run on none", () => {
+  assert.deepEqual(ds.daysOf({}), [0, 1, 2, 3, 4, 5, 6]);
+  for (const days of ["Wed", 3, ["Wed"], [true], {}, ""]) {
+    assert.deepEqual([0, 1, 2, 3, 4, 5, 6].filter((d) => ds.runsOn({ days }, d)), [], JSON.stringify(days));
+  }
+});
+test("inside its dates: a time after the date is left off, unreadable dates are ignored", () => {
+  const deal = { valid_from: "2026-11-11T09:00", valid_until: "2026-11-13 23:00" };
+  assert.deepEqual([10, 11, 12, 13, 14].map((d) => ds.isLive(deal, `2026-11-${d}`)), [false, true, true, true, false]);
+  assert.equal(ds.isLive({ valid_until: 20261110, valid_from: ["2099-01-01"] }, "2026-11-11"), true);
+  assert.equal(ds.isLive(null, "2026-11-11"), false);
+});
+// Whatever is in a deal, there is an answer and no exception: one odd record can't blank the list.
+test("no odd value in any field throws", () => {
+  const ODD = [null, undefined, true, false, 0, 3, -1, 3.5, 1e30, "", " ", "Wed", "3", "15:00", "\ufeff15:00", "2026-11-11", "2026-11-11T00:00",
+    [], [3], ["Wed"], [null], [[3]], [true], {}, { 0: 3 }, 20261111];
+  const states = new Set(Object.values(ds.STATES));
+  const moments = ["2026-11-11T16:00", "2026-11-12T01:00", "2026-11-11"].map(ds.momentFromLocal);
+  for (const field of ["days", "start", "end", "valid_from", "valid_until"]) {
+    for (const odd of ODD) {
+      const deal = { days: [3], start: "21:00", end: "02:00", [field]: odd };
+      for (const at of moments) {
+        assert.ok(states.has(ds.dealState(deal, at)), `${field} ${JSON.stringify(odd)}`);
+        ds.startOf(deal); ds.daysOf(deal); ds.runsOn(deal, at.day); ds.isLive(deal, at.date);
+      }
+    }
+  }
+});
+test("things that aren't deals are not_today, never an error", () => {
+  const at = ds.momentFromLocal("2026-11-11T16:00");
+  for (const junk of [null, undefined, 0, 7, true, "deal", [], [{}], 3.5]) {
+    assert.equal(ds.dealState(junk, at), "not_today");
+    assert.deepEqual([ds.daysOf(junk), ds.startOf(junk), ds.isLive(junk, at.date), ds.runsOn(junk, 3)], [[], null, false, false]);
+  }
+});
+
 // Alberta stays on UTC-6 year-round from 1 Nov 2026; these must hold even with a device's outdated tz data.
 const at = (iso) => ds.zonedNow("America/Edmonton", new Date(iso));
 test("Edmonton clock: November evening is UTC-6", () => assert.deepEqual(at("2026-11-11T23:30:00Z"), { date: "2026-11-11", day: 3, mins: 1050 }));

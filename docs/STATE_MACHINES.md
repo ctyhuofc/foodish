@@ -29,16 +29,17 @@ Run everything: `python -m unittest discover -s tests && node --test tests/*.tes
 ## 1. Deal timing
 
 The rule every screen, page and alert uses to decide whether a deal counts. **The rules are data**:
-`spec/deal-states.json` lists the states and 33 worked examples; the Python and browser versions must
-both pass every one, so they can't drift. Any other app that reads `data/deals.json` (such as a
+`spec/deal-states.json` lists the states, 77 worked examples, and 103 examples of how a value is read;
+the Python and browser versions must both pass every one, so they can't drift. A third test puts the same
+20,000 deals, sensible and nonsense, through both and fails on the first different answer. Any other app that reads `data/deals.json` (such as a
 partner app) should follow the same file. `deals.json` links to it under `rules`.
 
 ```mermaid
 stateDiagram-v2
     direction LR
+    [*] --> on_now: last night's late deal still running (e.g. 9 pm–2 am), if last night was inside its dates
     [*] --> expired: valid_until < today
     [*] --> upcoming: valid_from > today
-    [*] --> on_now: yesterday's late deal still running (e.g. 9 pm–2 am)
     [*] --> not_today: doesn't run this weekday
     [*] --> scheduled: another day, no time given
     [*] --> all_day: runs today, no start/end time
@@ -48,6 +49,20 @@ stateDiagram-v2
 ```
 
 - A deal with only an end time ("lunch until 4 pm") is taken to start 4 hours before it ends, no later than 11:00 (`start_of()` / `startOf()`). Before that it is `later`, not `on_now`.
+- **"Until midnight"** (an end of `00:00` with no start) ends at the end of that day, so it runs from 11:00
+  to midnight. It used to be read as ending at the day's first minute, which made it `ended` all day.
+- **A night belongs to the date it starts on.** A 9 pm–2 am deal with `valid_until` 31 Dec is still `on_now`
+  at 1 am on 1 Jan (it used to turn `expired` at midnight, mid-party: Vancouver's "New Year's Countdown",
+  9 pm–12:30 am, was a live example in Dec 2026). One with `valid_from` the 16th is not on at 1 am on the 16th.
+- **Odd values are read one way, written down once** (`reading` in the spec). A time is `H:MM` or `HH:MM`
+  in plain digits; a date is text beginning `YYYY-MM-DD` (a time after it is left off); `days` is a list
+  of whole numbers 0–6. A time or date that isn't in that form is ignored, as if it were missing. A `days`
+  value that can't be read at all (`"Wed"`, `3`, `["Wed"]`) means the deal is shown on **no** day: "every
+  day" would advertise a Wednesday deal all week. Nothing in either version throws on an odd value.
+  Before this the two disagreed on about one odd deal in nine (text instead of a list crashed the app's
+  list but ran "every day" for alerts; `true` was Monday in Python only; an invisible character around a
+  time was read by one side and not the other). `scrape.py` refuses hand-added deals with these mistakes
+  before they are published; this is the second line of defence.
 - `all_day` is **never** "on now": we don't know the restaurant's hours. (Before this change the
   app showed all-day deals as "on now" at 2 am.) On a picked day with no time, a deal with no times is also
   `all_day`, so it lands under "All day", not as a blank-time "Daytime" row.
