@@ -381,11 +381,31 @@ class WhatADealMaySay(unittest.TestCase):
                       {"price_unit": "wingplace.ca app only"}, {"price_unit": "1/2 doz."}):
             self.assertIsNotNone(self.clean(**extra), extra)
 
+    def test_a_time_in_another_alphabets_digits_is_no_time(self):
+        """The shared timing rules read only 0-9, so the robot must not publish a time they would ignore."""
+        self.assertEqual(self.clean(start="15:00", end="18:00")["start"], "15:00")
+        for odd in ("1٥:00", "１５:００", "१५:००"):
+            d = self.clean(start=odd, end="18:00")
+            self.assertIsNone(d["start"], odd)
+            self.assertEqual(d["end"], "18:00")
+
     def test_no_live_deal_is_lost_to_the_wider_rule(self):
         for city in cities.all_cities():
             for d in json.loads(city.deals.read_text())["deals"]:
                 text = f"{d.get('price') or ''}\n{d.get('price_unit') or ''}"
                 self.assertFalse(scrape.names_a_link(text, d.get("website") or d.get("source_url") or "https://x.example"), (city.id, d.get("id")))
+
+
+class SearchPages(unittest.TestCase):
+    def test_a_deal_that_runs_on_no_day_is_not_listed(self):
+        import pages
+        ok = {"title": "Wing night", "days": [3], "valid_from": None, "valid_until": None}
+        self.assertTrue(pages.live(ok, "2026-12-21"))
+        self.assertTrue(pages.live({**ok, "days": []}, "2026-12-21"))          # none listed: every day
+        self.assertEqual(pages.when({**ok, "days": []}), "Every day")
+        for unreadable in ("Wed", 3, ["Wed"], [7]):
+            self.assertFalse(pages.live({**ok, "days": unreadable}, "2026-12-21"), unreadable)
+        self.assertFalse(pages.live({**ok, "valid_until": "2026-12-20"}, "2026-12-21"))
 
 
 class ABusyAiIsNotAnUnreadablePage(unittest.TestCase):

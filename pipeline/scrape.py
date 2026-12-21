@@ -1023,7 +1023,8 @@ def clean_deal(d, site_url, page_text=None, today=None):
     days = parse_days(raw_days)
     if raw_days and not days:
         return None  # days we can't read: dropping beats showing it every day
-    t = lambda v: v if isinstance(v, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v) else None  # noqa: E731
+    # plain digits 0-9 only: "\d" also takes digits from other alphabets, which the shared rules read as no time at all
+    t = lambda v: v if isinstance(v, str) and re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", v) else None  # noqa: E731
     vu, vf = _date(d.get("valid_until")), _date(d.get("valid_from"))
     if vu and vu < (today or TODAY):
         return None

@@ -95,9 +95,9 @@ test("a 7 among a deal's days doesn't crash Details", async () => {
   assert.deepEqual(b.log.errors, []);
 });
 
-test("days read like deal-state.js reads them: only 7s means every day, order and repeats don't matter", async () => {
+test("days read like deal-state.js reads them: none listed means every day, order and repeats don't matter", async () => {
   const data = file();
-  data.deals[0].days = [7];
+  data.deals[0].days = [];
   data.deals[1].days = [5, 1, 3, 2, 4, 4];
   const b = open({ ...edmonton, fetch: serve(data) });
   await b.settle();
@@ -105,6 +105,33 @@ test("days read like deal-state.js reads them: only 7s means every day, order an
   await b.clickData({ open: "r2" });
   assert.match(b.screen().list, /Wing night, \$5\. Every day, 4 pm to 7 pm\./);
   assert.match(b.screen().list, /Happy hour beer\. Weekdays, 3 pm to 6 pm\./);
+});
+
+test("a deal whose days can't be read is shown on no day, not on every day", async () => {
+  // The rulebook's answer (spec/deal-states.json, "reading"): guessing "every day" would advertise a Wednesday
+  // deal all week. The robot refuses such a deal when it publishes; this is the app's own fence.
+  for (const days of [[7], ["Wed"], [true]]) {
+    const data = file();
+    data.deals[0].days = days;
+    const b = open({ ...edmonton, fetch: serve(data) });
+    await b.settle();
+    assert.equal(b.screen().count, "3", JSON.stringify(days));       // the other three that are on now
+    assert.doesNotMatch(b.screen().list, /Wing night/);
+    await b.minute();
+    assert.deepEqual(b.log.errors, []);
+  }
+});
+
+test("a deal 'until midnight' with no start is on in the evening, with the time left counted to midnight", async () => {
+  const data = file();
+  data.deals = [deal("m1", "Late happy hour", "r1", { start: null, end: "00:00", categories: ["drinks"] })];
+  const b = open({ ...edmonton, fetch: serve(data) });
+  await b.settle();
+  assert.equal(b.screen().count, "1");                               // it used to count as ended all day
+  assert.match(b.screen().list, /Until midnight/);
+  assert.match(b.screen().list, /6 H 30/);                           // 5:30 pm now: six and a half hours left, not a negative number
+  assert.doesNotMatch(b.screen().list, /-\d+ MIN|-\d+ H/);
+  assert.deepEqual(b.log.errors, []);
 });
 
 // ---------- alerts ----------

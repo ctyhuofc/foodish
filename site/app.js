@@ -92,7 +92,8 @@
   }
   function daysText(d) {
     // the same reading as deal-state.js: day values that aren't 0-6 don't count (a 7 used to crash Details)
-    const ds = [...new Set(Array.isArray(d.days) ? DS.daysOf(d) : [])].sort();
+    // (a deal whose days can't be read at all runs on no day, so it is never shown and never gets here)
+    const ds = [...new Set(DS.daysOf(d))].sort();
     if (!ds.length || ds.length === 7) return "Every day";
     if (ds.join() === "1,2,3,4,5") return "Weekdays";
     if (ds.join() === "0,6") return "Weekends";
@@ -103,6 +104,7 @@
   function endsAt(d, now) {
     const s = DS.toMins(d.start), e = DS.toMins(d.end);
     if (e == null) return null;
+    if (s == null && e === 0) return 1440; // "until midnight" with no start: the end of today, not its first minute
     if (s != null && e <= s) return now.mins < e ? e : e + 1440; // overnight: tail after midnight, or tonight's end
     return e;
   }

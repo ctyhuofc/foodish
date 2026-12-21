@@ -79,7 +79,9 @@ def when(d: dict) -> str:
 
 
 def live(d: dict, today: str) -> bool:
-    return ds.is_live(d, today)
+    """Listed on the search pages: inside its dates, and on at least one day of the week. (A deal whose days
+    can't be read runs on no day, by the shared rules; it would get an empty day label here.)"""
+    return ds.is_live(d, today) and bool(ds.days_of(d))
 
 
 def app_link(city: cities.City, query: str = "") -> str:
