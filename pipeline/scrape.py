@@ -1175,7 +1175,7 @@ def names_on_page(name: str, low: str) -> bool:
     e.g. 'liberty' for 'Liberty Pizza', or the whole name squashed together when every word is generic."""
     plain = _unaccent(name.lower())
     words = [w for w in re.findall(r"[a-z0-9]+", plain.replace("'", "")) if w not in NAME_FILLER and len(w) >= 3]
-    page = _unaccent(low).replace("'", "")
+    page = _unaccent(low).replace("'", "").replace("\u2019", "")  # the page's "Von’s" (a curly apostrophe) is our "Von's"
     if words:
         return all(re.search(rf"\b{re.escape(w)}", page) for w in words[:3])
     squashed = re.sub(r"[^a-z0-9]", "", plain)

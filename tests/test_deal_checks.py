@@ -38,6 +38,12 @@ class NamesOnPage(unittest.TestCase):
         self.assertTrue(scrape.names_on_page("Café Crêpe", "cafe crepe on queen street"))
         self.assertTrue(scrape.names_on_page("Pizza Pizza", "order pizza pizza in toronto"))
 
+    def test_a_page_that_writes_the_name_with_a_curly_apostrophe(self):
+        # what WordPress and phone keyboards make of ': "Von’s" on the page is "Von's" on the list
+        self.assertTrue(scrape.names_on_page("Von's Steakhouse & Raw Bar", "von\u2019s steakhouse & raw bar, edmonton"))
+        self.assertTrue(scrape.names_on_page("Von's Steakhouse & Raw Bar", "von's steakhouse & raw bar, edmonton"))
+        self.assertTrue(scrape.names_on_page("Yitz\u2019s Deli", "yitz\u2019s, toronto's deli since 1972"))  # curly on the list too
+
     def test_overture_site_needs_place_and_name(self):
         b = [{"website_source": "overture", "name": "California Pizza Kitchen", "address": "10180 101 Street"}]
         places = scrape.place_words(cities.get("edmonton"))
