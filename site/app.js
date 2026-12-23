@@ -1337,7 +1337,10 @@
       syncAlertsBadge();
       applyLook();
       const g = state.data && Date.parse(state.data.generated_at);
-      if (state.load === LOAD.ERROR || (g && Date.now() - g > REFRESH_AFTER_H * 36e5)) load(); else render();
+      // Ask for newer deals when these are old, and redraw for the time it is now either way: on a slow or stalled
+      // connection the page otherwise kept yesterday evening's clock and "on now" list until the answer came.
+      if (state.load === LOAD.ERROR || (g && Date.now() - g > REFRESH_AFTER_H * 36e5)) load();
+      render();
     });
     if (navigator.permissions?.query) {
       // Location already allowed: draw from the last spot straight away, then move when the fix arrives

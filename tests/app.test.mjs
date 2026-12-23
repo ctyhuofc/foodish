@@ -310,6 +310,19 @@ test("a refresh that stalls keeps the deals on screen, and the next refresh isn'
   assert.match(b.screen().updated, /^Last updated Nov 17, 2026/);
 });
 
+test("back the next day on a stalled connection: the deals on screen are redrawn for now, not left on yesterday evening", async () => {
+  const b = open({ ...edmonton, fetch: serve(file()) });    // Tuesday 5:30 pm
+  await b.settle();
+  assert.equal(b.el("kickerTime").textContent, "Tuesday · 5:30 pm");
+  assert.equal(b.screen().count, "4");
+  b.opt.fetch = never;
+  await b.wait(18 * HOUR);                                   // Wednesday 11:30 am: the file is over 20 h old, so the app asks again
+  await b.tabShown();
+  assert.equal(b.log.fetches.length, 2);
+  assert.equal(b.el("kickerTime").textContent, "Wednesday · 11:30 am");   // it used to say Tuesday 5:30 pm until the minute timer fired
+  assert.equal(b.screen().count, "0");                       // Tuesday evening's four are not "on now" on Wednesday morning
+});
+
 test("a slow answer that arrives in time is used, and its timer does nothing later", async () => {
   let answer;
   const b = open({ ...edmonton, fetch: () => new Promise((r) => { answer = r; }) });
