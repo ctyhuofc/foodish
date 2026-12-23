@@ -448,8 +448,11 @@
     return out;
   }
   // The search test: the lowercased query appears in the deal's title, description, categories or place names.
+  // Apostrophes are ignored on both sides: iPhones type the curly one, most names are stored with the straight
+  // one and a few with the curly, so "domino’s", "domino's" and "dominos" must all find Domino's.
   function matchesSearch(d, names, q) {
-    return `${d.title} ${d.description || ""} ${(d.categories || []).join(" ")} ${names.join(" ")}`.toLowerCase().includes(q);
+    const plain = (t) => t.replace(/['’‘]/g, "");
+    return plain(`${d.title} ${d.description || ""} ${(d.categories || []).join(" ")} ${names.join(" ")}`.toLowerCase()).includes(plain(q));
   }
   // Group deals by the place they're nearest at.
   function byPlace(items) {

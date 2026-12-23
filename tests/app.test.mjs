@@ -122,6 +122,24 @@ test("a deal whose days can't be read is shown on no day, not on every day", asy
   }
 });
 
+// ---------- search ----------
+test("a restaurant with an apostrophe in its name is found whichever apostrophe the keyboard types, or none", async () => {
+  const data = file([deal("s1", "Two for one pizza", "r5", { start: "16:00", end: "20:00" }), deal("s2", "Slice and a pop", "r6", { start: "16:00", end: "20:00" })],
+    [place("r5", "Domino's", 200), place("r6", "Nitza\u2019s Pizza", 300)]);   // most names are stored with ' and a few with the curly \u2019
+  const b = open({ ...edmonton, fetch: serve(data) });
+  await b.settle();
+  const search = async (q) => { b.el("search").oninput({ target: Object.assign(b.el("search"), { value: q }) }); await b.settle(); return b.screen(); };
+  for (const q of ["domino's", "domino\u2019s", "Domino\u2019s", "dominos"]) {   // a plain keyboard, an iPhone (twice), and no apostrophe at all
+    const s = await search(q);
+    assert.equal(s.count, "1", q);                           // the curly one and "dominos" used to find nothing
+    assert.match(s.list, /Two for one pizza/, q);
+  }
+  for (const q of ["nitza's", "nitza\u2019s", "nitzas"]) assert.match((await search(q)).list, /Slice and a pop/, q);
+  assert.equal((await search("domino\u2019s")).count, "1");
+  assert.equal(b.el("search").value, "domino\u2019s");      // what was typed stays as typed
+  assert.equal((await search("zzz's")).count, "0");
+});
+
 // ---------- the timetable on a wide screen ----------
 // Each place's bars as the timetable draws them: [{ left, width }] in percent of the track.
 const barsOf = (b, name) => {
