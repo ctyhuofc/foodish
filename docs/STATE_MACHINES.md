@@ -199,7 +199,8 @@ the internet's standard RFC 9309); none at all (an answer in the 400s) or more t
 their deals are kept, and go after 14 days as usual.
 A PDF menu is read by a separate copy of the script that gets no secrets and is stopped after 30 s (reading a PDF is
 pure computing, which a time limit inside the same program can't interrupt).
-A site that has moved to a new name has its deal pages opened at the new name (`moved_to` in the report); a link to
+A site that has moved to a new name has its deal pages opened at the new name (`moved_to` in the report); one that only sends us from
+http to https, or to www, hasn't moved, and its pages keep the addresses they are listed under; a link to
 a part of the page already open (`#specials` on a one-page site) isn't opened again.
 JavaScript-only pages open in a separate, sandboxed browser that gets no secrets and is stopped after 60 s. The browser waits up to 25 s for the page
 to stop talking to its server; one that never does (tracking, chat widgets) is read as it stands if it shows at least 300 characters, and otherwise

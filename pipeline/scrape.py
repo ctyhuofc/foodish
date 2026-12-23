@@ -851,9 +851,11 @@ def read_site(site, info, clock=time.monotonic):
     _full_text[listed] = pages[0][1][:200_000]
     # A site that has moved sends us on to its new name. Its links are on the new name, so they are read
     # from there; judged against the old one, every link looked like another website and none was opened.
-    site = LANDED.get(site, site)
-    if domain(site) != domain(pages[0][0]):
-        info["moved_to"] = site
+    # Only for a new name: being sent from http to https, or to www, is the same site, and its pages keep
+    # the addresses they were filed under yesterday (or every such site would look changed to the AI check).
+    landed = LANDED.get(site, site)
+    if domain(landed) != domain(site):
+        info["moved_to"] = site = landed
     pdfs = pdf_links(home, site)
     for link in candidate_links(home, site):
         if clock() - started > SITE_SECONDS:  # a slow site: what we have is enough for today
