@@ -271,6 +271,21 @@ class TheSummary(FakeCity):
         self.assertIn("2 (AI limit reached)", text)
         self.assertNotIn("AI budget, all cities", text)
 
+    def test_every_city_of_one_run_shows_the_same_all_cities_total(self):
+        # cities run one after another: the first one's report was written before the later ones made their calls
+        self.run_day("2026-12-10", monthly="12000", used_elsewhere=2999)   # the last city of the run: 3,000 by now
+        report = json.loads(self.city.report.read_text())
+        first = cities.City(**{**self.city.__dict__, "id": "_test_first", "name": "First", "data_dir": "data/_test_city/first"})
+        first.report.parent.mkdir(parents=True)
+        first.report.write_text(json.dumps({**report, "ai_month": {**report["ai_month"], "used": 2600}}))
+        with mock.patch.object(cities, "all_cities", lambda: [first, self.city]):
+            for city in (first, self.city):
+                text = "\n".join(health.summary(city))
+                self.assertIn("AI budget, all cities (2026-12):** 3,000 of 12,000 calls", text, city.name)
+            # a report left over from another day is not this run's figure
+            first.report.write_text(json.dumps({**report, "date": "2026-12-09", "ai_month": {**report["ai_month"], "used": 9000}}))
+            self.assertIn("3,000 of 12,000 calls", self.summary())
+
 
 class TheLastStepOfTheRun(FakeCity):
     def gate(self):

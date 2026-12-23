@@ -198,7 +198,18 @@ def summary(city: cities.City) -> list[str]:
             lines.append(f"- **AI calls this month ({month}):** {used}")
         except Exception:  # noqa: BLE001
             pass
-    lines += budget_lines(report)
+    # Cities run one after another, so an earlier city's report was written before the later ones made their
+    # calls. "All cities" is the newest (highest) figure among the reports of this same run.
+    newest = report.get("ai_month")
+    for other in cities.all_cities():
+        try:
+            theirs = json.loads(other.report.read_text())
+            if (theirs["date"] == report["date"] and theirs["ai_month"]["month"] == newest["month"]
+                    and theirs["ai_month"]["used"] > newest["used"]):
+                newest = theirs["ai_month"]
+        except (OSError, ValueError, KeyError, TypeError):  # no report yet, or one from before the budget was written in
+            pass
+    lines += budget_lines({**report, "ai_month": newest} if newest else report)
 
     # Biggest losses: unreadable sites ranked by how many of the city's locations they cover
     failing = sorted(((v.get("locations", 0), k, v.get("status")) for k, v in sites.items()

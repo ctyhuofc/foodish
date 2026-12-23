@@ -260,7 +260,7 @@ failing 10 times in a row with differently worded errors (`AIBreaker`, `ANY_ERRO
 all cities) is written into each report (`ai_month`). The run that uses the last of it turns red **once**,
 saying nothing new is read until the 1st and how to raise the limit. Later runs that month make no AI
 calls, so they are green with a yellow warning instead of a daily email. The Summary says the same at
-the top of each city, warns from the 5th of the month if the pace so far would use the budget up early,
+the top of each city (the same total under each: the newest figure of that run), warns from the 5th of the month if the pace so far would use the budget up early,
 and counts the deals that come from websites not confirmed today. In Nov and Dec 2026 the budget ran out
 mid-month and every run stayed green for two weeks. Today's own limit (`MAX_LLM_CALLS` per city per run)
 is not this: a new city waits on it for a few days, and that isn't a broken robot.
