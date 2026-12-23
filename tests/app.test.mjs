@@ -220,6 +220,17 @@ test("late at night the NOW label sits on the left of its line, where there is r
   assert.match(style, /^right:calc\(4\.16\d*% \+ 6px\)$/);   // it used to be left:calc(95.83% + 6px), which ran off a laptop's screen and cut off the word NOW
 });
 
+test("the SUNSET label stays on the right of its line, clear of the NOW label", async () => {
+  const data = file();
+  data.deals = [deal("l1", "Late happy hour", "r1", { start: "16:00", end: "23:59" })];
+  const b = open({ ...edmonton, now: Date.parse("2027-07-21T01:00:00Z"), desktop: true, fetch: serve(data) });   // Tuesday 20 July, 7 pm: sunset is near 9:50 pm, far along the track
+  await b.settle();
+  const html = b.el("timetable").innerHTML;
+  assert.match(html, /class="flag" style="left:calc\([\d.]+% \+ 6px\)">7:00 NOW</);
+  // on the left of its line it was printed on top of the NOW label for most of a summer evening
+  assert.match(html, /class="sunset-flag" style="left:calc\((8[5-9]|9\d)[\d.]*% \+ 6px\)">SUNSET 9:\d\d</);
+});
+
 test("a deal 'until midnight' with no start is on in the evening, with the time left counted to midnight", async () => {
   const data = file();
   data.deals = [deal("m1", "Late happy hour", "r1", { start: null, end: "00:00", categories: ["drinks"] })];
