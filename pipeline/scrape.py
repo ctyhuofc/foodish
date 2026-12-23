@@ -815,6 +815,12 @@ def read_site(site, info, clock=time.monotonic):
             info["fallback"] = REASONS.get(site)
             site = root
             home = get(site)
+            if home and not _same_page(root, listed) and (passing_trouble(info["fallback"]) or info["fallback"] == ROBOTS_UNAVAILABLE):
+                # The restaurant's own page only failed for today (too slow, a server error, its robots.txt
+                # couldn't be read), and the home page is another page: the Students' Union's, not Dewey's.
+                # Read as "what the restaurant says today" it deleted Dewey's happy hour twice in Dec 2026.
+                # Marked like a sub-page that didn't load, so run_city keeps the deals of a site read before.
+                info["partial"] = info["fallback"]
     if home and len(visible_text(home)) < 300:
         info["js_page"] = True
         drawn = render_js(site)

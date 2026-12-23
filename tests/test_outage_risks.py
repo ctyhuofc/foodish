@@ -257,11 +257,11 @@ class ASiteThatCameBack(CityRuns):
 class AReadThatWasOnlyPartlyThere(CityRuns):
     SHELL = "<html><body><div id='app'></div><p>Loading…</p></body></html>"
 
-    def read_site(self, pages, drawn=None):
+    def read_site(self, pages, drawn=None, site="https://wings.example/"):
         info = {}
         with mock.patch.object(scrape, "get", lambda url: pages.get(url)), mock.patch.object(scrape, "render_js", lambda url: drawn), \
              mock.patch.object(scrape.time, "sleep", lambda s: None):
-            return scrape.read_site("https://wings.example/", info), info
+            return scrape.read_site(site, info), info
 
     def test_a_javascript_page_with_no_browser_today_is_unread_not_empty(self):
         text, info = self.read_site({"https://wings.example/": self.SHELL})
@@ -338,6 +338,20 @@ class AReadThatWasOnlyPartlyThere(CityRuns):
             with mock.patch.dict(scrape.REASONS, {"https://wings.example/specials": reason, "https://wings.example/old-specials": "HTTP 404"}):
                 _, info = self.read_site(pages)
             self.assertEqual(info.get("partial"), reason if partial else None, reason)
+
+    def test_the_reader_notes_a_listed_page_that_failed_in_passing(self):
+        # A restaurant listed on its own page of a bigger website (Dewey's at su.ualberta.ca/businesses/deweys).
+        # When that page is gone (404) the home page is read in its place; when it only failed for today, the
+        # home page is not what the restaurant says, and run_city keeps the deals (the tests below).
+        listed, pages = "https://wings.example/locations/whyte", {"https://wings.example/": HOME.format(more="")}
+        for reason, partial in (("timeout", True), ("HTTP 503", True), (scrape.ROBOTS_UNAVAILABLE, True), ("HTTP 404", False)):
+            with mock.patch.dict(scrape.REASONS, {listed: reason}):
+                _, info = self.read_site(pages, site=listed)
+            self.assertEqual((info.get("fallback"), info.get("partial")), (reason, reason if partial else None), reason)
+        # the same page asked for again with its closing slash was read on the second try: nothing is missing
+        with mock.patch.dict(scrape.REASONS, {"https://wings.example": "timeout"}):
+            _, info = self.read_site(pages, site="https://wings.example")
+        self.assertEqual((info.get("fallback"), info.get("partial")), ("timeout", None))
 
     def test_one_page_failing_for_a_day_keeps_the_deals_and_costs_nothing(self):
         self.run_day(today=day(-1))

@@ -120,7 +120,10 @@ not as a changed page:
   that stays that short for 14 days is then taken at its word.
 - a site read before, whose home page loads but one of its other pages fails in passing (500s, 429, too slow,
   can't connect): read status `one of its pages didn't load (...)`. A page that is gone (404) is just skipped.
-  If it stays broken for 14 days the site is read with what loads.
+  If it stays broken for 14 days the site is read with what loads. The same goes for a restaurant listed on its
+  own page of a bigger website (a pub on a campus site) when that page fails in passing, or its robots.txt can't
+  be read today, and only the website's home page loads: the home page isn't read in its place, as it is for a
+  listed page that is gone (404).
 
 **Has the page changed?** The fingerprint (`scrape.fingerprint()`) is of the page's deal lines whatever
 their order. Ordering sites show a "Best sellers" list, every line a price, in a new order on each visit;
