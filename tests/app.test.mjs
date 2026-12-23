@@ -176,6 +176,16 @@ test("another day's evening timetable leaves out deals that are over before it s
   assert.match(b.screen().list, /Early bird breakfast/);     // the list below still has the whole day
 });
 
+test("another day with deals only outside the timetable's hours: the note names the hours, it doesn't say nothing is timed", async () => {
+  const data = file();
+  data.deals = [deal("t1", "Early bird breakfast", "r1", { start: "07:00", end: "10:00" })];
+  const b = open({ ...edmonton, url: "/?look=night", desktop: true, fetch: serve(data) });   // Tuesday 5:30 pm, Blue Hour
+  await b.settle();
+  await b.pick("daysDesk", { day: "3" });                    // the visitor picks Wednesday
+  assert.match(b.screen().list, /Early bird breakfast/);     // the day does have a timed deal, in the list
+  assert.equal(b.el("timetable").innerHTML.replace(/<[^>]+>/g, ""), "Nothing timed between 4 pm and 12 am on this day within 5 km.");   // it used to say "Nothing timed on this day"
+});
+
 test("a deal 'until midnight' with no start is on in the evening, with the time left counted to midnight", async () => {
   const data = file();
   data.deals = [deal("m1", "Late happy hour", "r1", { start: null, end: "00:00", categories: ["drinks"] })];

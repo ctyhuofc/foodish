@@ -813,7 +813,7 @@
       const s = Math.min(...p.items.map((i) => DS.startOf(i.d) ?? from));
       return { ...p, on, s };
     }).sort((a, b) => (b.on - a.on) || a.s - b.s || a.dist - b.dist).slice(0, 10);
-    if (!places.length) { el.innerHTML = `<p class="tt-empty">${today ? "Nothing on now or later today" : "Nothing timed on this day"} within ${esc(radiusText(state.radius))}.</p>`; return; }
+    if (!places.length) { el.innerHTML = `<p class="tt-empty">${today ? "Nothing on now or later today" : `Nothing timed between ${shortAP(from)} and ${shortAP(to)} on this day`} within ${esc(radiusText(state.radius))}.</p>`; return; }
     let k = 0;
     const rows = places.map((p) => {
       const spans = new Map();
