@@ -833,7 +833,10 @@
         const cls = !b.on ? " is-later" : (b.e - now.mins > 60 ? " glow" : "");
         return `<span class="tt-bar${cls}" style="left:${pos(b.s)}%;width:${Math.max(left, pos(b.e) - pos(b.s))}%;top:${top}px;height:${h}px;${arr.length > 1 ? "font-size:11px;" : ""}animation-delay:${(0.15 + k++ * 0.06).toFixed(2)}s">${esc(label)}${b.open ? " →" : ""}</span>`;
       }).join("");
-      return `<div class="tt-row${p.on ? "" : " is-later"}"><span class="nm">${esc(p.r.name)}</span><div class="tt-track">${bars}</div></div>`;
+      // A row is 30 px high, which holds two bars. A place with three or more deal times gets the height its bars
+      // need, or the extra bars hang over the next place's row and look like that place's deals.
+      const tall = spans.size > 2 ? ` style="height:${4 + spans.size * 14}px"` : "";
+      return `<div class="tt-row${p.on ? "" : " is-later"}"${tall}><span class="nm">${esc(p.r.name)}</span><div class="tt-track"${tall}>${bars}</div></div>`;
     }).join("");
     const ticks = [];
     for (let t = from; t <= to; t += 120) ticks.push(`<span style="left:${pos(t)}%">${t === from || t === to ? shortAP(t).toUpperCase() : clock(t).replace(":00", "")}</span>`);

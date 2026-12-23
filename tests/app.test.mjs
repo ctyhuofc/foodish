@@ -186,6 +186,26 @@ test("another day with deals only outside the timetable's hours: the note names 
   assert.equal(b.el("timetable").innerHTML.replace(/<[^>]+>/g, ""), "Nothing timed between 4 pm and 12 am on this day within 5 km.");   // it used to say "Nothing timed on this day"
 });
 
+test("a place with three different deal times gets a row tall enough for all three bars", async () => {
+  const data = file();
+  data.deals = [
+    deal("s1", "Happy hour", "r1", { start: "16:00", end: "18:00" }),
+    deal("s2", "Wing night", "r1", { start: "17:00", end: "20:00" }),
+    deal("s3", "Late night nachos", "r1", { start: "21:00", end: "23:00" }),
+    deal("s4", "Pizza special", "r3", { start: "17:00", end: "20:00" }),
+  ];
+  const b = open({ ...edmonton, url: "/?look=night", desktop: true, fetch: serve(data) });   // Tuesday 5:30 pm, Blue Hour
+  await b.settle();
+  // A row and its track are 30 px high in styles.css unless the app gives them a height of their own.
+  const rowOf = (name) => b.el("timetable").innerHTML.split(/<div class="tt-row(?=[ "])/).slice(1).find((r) => r.includes(`class="nm">${name}<`));
+  const bottoms = (row) => [...row.matchAll(/class="tt-bar[^>]*?top:(\d+)px;height:(\d+)px/g)].map((m) => +m[1] + +m[2]);
+  const pint = rowOf("The Pint");
+  assert.deepEqual(bottoms(pint), [14, 28, 42]);             // three bars, one under the other
+  assert.equal(pint.match(/^[^>]*style="height:(\d+)px"/)?.[1], "46");               // the row holds the third bar: it used to hang 12 px below, onto the next place's row
+  assert.equal(pint.match(/class="tt-track" style="height:(\d+)px"/)?.[1], "46");    // and so does the track the bars sit in
+  assert.doesNotMatch(rowOf("Boston Pizza"), /style="height:\d+px"/);                // a place with one or two bars keeps the usual row
+});
+
 test("a deal 'until midnight' with no start is on in the evening, with the time left counted to midnight", async () => {
   const data = file();
   data.deals = [deal("m1", "Late happy hour", "r1", { start: null, end: "00:00", categories: ["drinks"] })];
