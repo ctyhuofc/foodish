@@ -283,12 +283,17 @@ def keep_overture(city: cities.City, rows: list[dict]) -> int:
 
 
 KEEP_MISSING_DAYS = 21  # OpenStreetMap can answer with an incomplete list: keep a vanished place this long
+SAME_SPOT_METRES = 50   # a same-name place this close is the vanished one re-drawn (a point turned into a building's centre moves this far)
 
 
 def keep_missing(rows: list[dict], city: cities.City, today: str | None = None) -> list[dict]:
     """Places on the previous list that OpenStreetMap didn't return this time are kept, marked
     missing_since, for KEEP_MISSING_DAYS; then they're dropped (closed or deleted for real).
-    Places that come back lose the mark."""
+    Places that come back lose the mark.
+    A place that was re-drawn on OpenStreetMap comes back under a new id: when this time's list has a place
+    with the same name on the same spot, the old entry is not kept, or the restaurant would be listed twice
+    (Vancouver, Dec 2026: 56 places, and the app said "Also at 1 more location" outside one-location bars)."""
+    from overture import metres
     today = today or time.strftime("%Y-%m-%d")
     try:
         previous = json.loads(city.restaurants.read_text())
@@ -296,10 +301,17 @@ def keep_missing(rows: list[dict], city: cities.City, today: str | None = None) 
         return rows
     seen = {r["id"] for r in rows}
     cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.mktime(time.strptime(today, "%Y-%m-%d")) - KEEP_MISSING_DAYS * 86400))
+    here = collections.defaultdict(list)  # this time's places by name; without coordinates, never "the same spot"
+    for r in rows:
+        if r.get("lat") is not None and r.get("lng") is not None:
+            here[name_key(r["name"])].append(r)
     kept = []
     for r in previous:
         if r["id"] in seen or not str(r["id"]).startswith("osm-"):  # hand-added places are re-read from their file
             continue
+        if r.get("lat") is not None and r.get("lng") is not None and any(
+                metres(r, n) <= SAME_SPOT_METRES for n in here[name_key(r.get("name"))]):
+            continue  # re-drawn, not gone: it is already on this time's list under its new id
         since = r.get("missing_since") or today
         if since > cutoff:
             kept.append({**r, "missing_since": since})

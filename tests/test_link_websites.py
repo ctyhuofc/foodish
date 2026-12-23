@@ -107,6 +107,21 @@ class KeepMissing(unittest.TestCase):
         back = keep_missing([{"id": "osm-n1", "name": "A&W"}], city, today="2026-11-18")
         self.assertEqual([r.get("missing_since") for r in back if r["id"] == "osm-n1"], [None])
 
+    def test_a_place_redrawn_under_a_new_id_is_not_listed_twice(self):
+        # Vancouver, Dec 2026: Bar Gobo was re-drawn on OpenStreetMap; the old entry was kept beside the new one.
+        import json, tempfile
+        import cities as C
+        from discover import keep_missing
+        tmp = Path(tempfile.mkdtemp())
+        city = C.City(**{**C.get("vancouver").__dict__, "data_dir": str(tmp)})
+        prev = [{"id": "osm-n12134814401", "name": "Bar Gobo", "lat": 49.277793, "lng": -123.098359},
+                {"id": "osm-n5", "name": "Freshslice Pizza", "lat": 49.2630, "lng": -123.1000}]
+        (tmp / "restaurants.json").write_text(json.dumps(prev))
+        now = [{"id": "osm-n10928025190", "name": "Bar Gobo", "lat": 49.277787, "lng": -123.098373},
+               {"id": "osm-n6", "name": "Freshslice Pizza", "lat": 49.2800, "lng": -123.1200}]  # another branch, 2 km off
+        out = keep_missing(now, city, today="2026-12-23")
+        self.assertEqual([r["id"] for r in out], ["osm-n10928025190", "osm-n6", "osm-n5"])
+
 
 class BranchesMustAgree(unittest.TestCase):
     """One odd branch must not hand its website to the whole chain (Toronto Starbucks -> macs.ca)."""
