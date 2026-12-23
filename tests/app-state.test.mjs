@@ -197,6 +197,18 @@ test("wantedKind: the 'only these kinds' box; empty means every kind", () => {
   assert.equal(as.wantedKind(["wings"], undefined), false);
 });
 
+// The same cases as OnlyTheseKinds in tests/test_notify.py: the daily alert must read the box the same way.
+test("wantedKind: a kind typed the everyday way still counts ('burger' for burgers), but not a word inside another", () => {
+  assert.equal(as.wantedKind(["burger"], ["burgers"]), true);                // it used to match nothing: switch on, no alerts
+  assert.equal(as.wantedKind(["taco"], ["drinks", "tacos"]), true);
+  assert.equal(as.wantedKind(["happy hours"], ["happy hour"]), true);
+  assert.equal(as.wantedKind(["happy hour."], ["happy hour"]), true);        // a full stop at the end
+  assert.equal(as.wantedKind(["tea"], ["steak"]), false);                    // inside the word, not the start of it
+  assert.equal(as.wantedKind(["beer"], ["drinks"]), false);                  // another word altogether still matches nothing
+  assert.equal(as.wantedKind(["."], ["wings"]), true);                       // only punctuation: nothing listed, so every kind
+  assert.equal(as.wantedKind(["wings"], [""]), false);
+});
+
 test("signUpStale: the daily sign-up is posted again when the service's copy is missing, for another address, or over 1 km off", () => {
   const posted = { endpoint: "https://push.example/a", lat: 53.544, lng: -113.491 };   // what the service last accepted
   assert.equal(as.signUpStale(posted, "https://push.example/a"), false);        // on opening, nothing changed

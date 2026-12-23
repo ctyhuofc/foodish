@@ -116,9 +116,14 @@
     return { title: `${found.length} deals on near you`, body: `${f.title} at ${f.place}, ${f.metres} m away${price} + ${more} more` };
   }
   // The "only these kinds" box: no kinds listed means every kind.
+  // The box is free text and the deals only ever carry a short list of kinds, mostly plurals ("burgers",
+  // "tacos", "happy hour"). Someone who typed "burger", "taco" or "happy hour." matched nothing and got no
+  // alerts from a switch that showed on. So a typed kind counts when a deal's kind starts with it, or it
+  // starts with a deal's kind, punctuation at its ends aside. Not "anywhere inside": "tea" is inside "steak".
+  // pipeline/notify.py (wanted_kind) reads the box the same way for the daily alert: change both together.
   function wantedKind(kinds, categories) {
-    const want = (Array.isArray(kinds) ? kinds : []).filter(Boolean);
-    return !want.length || (Array.isArray(categories) ? categories : []).some((c) => want.includes(c));
+    const want = (Array.isArray(kinds) ? kinds : []).map((k) => String(k || "").replace(/^[\s.,;:!?'"]+|[\s.,;:!?'"]+$/g, "")).filter(Boolean);
+    return !want.length || (Array.isArray(categories) ? categories : []).some((c) => typeof c === "string" && c !== "" && want.some((k) => c.startsWith(k) || k.startsWith(c)));
   }
 
   // Turning the daily heads-up off asks the alerts service to delete this browser's sign-up (its notification

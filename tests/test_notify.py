@@ -71,6 +71,39 @@ FCM = "https://fcm.googleapis.com/fcm/send/"
 
 
 @unittest.skipUnless(notify, "pywebpush isn't installed (pip install -r pipeline/requirements.txt)")
+class OnlyTheseKinds(unittest.TestCase):
+    """alert_for() and the "only these kinds" box. The same cases as wantedKind in tests/app-state.test.mjs:
+    the app's "near a deal" alerts must read the box the same way."""
+
+    def alert(self, kinds, categories):
+        places = {"r1": {"id": "r1", "name": "Wing Shack", "lat": 53.545, "lng": -113.49}}
+        deal = {"id": "d1", "title": "Tonight's special", "restaurant_ids": ["r1"], "categories": categories}
+        return notify.alert_for({**sub(FCM + "a"), "categories": kinds}, [deal], places, "2026-12-23")
+
+    def test_no_kinds_means_every_kind(self):
+        self.assertIsNotNone(self.alert([], ["wings"]))
+        self.assertIsNotNone(self.alert([], None))
+        self.assertIsNotNone(self.alert(["."], ["wings"]))  # only punctuation: nothing listed
+
+    def test_the_exact_word_still_works(self):
+        self.assertIsNotNone(self.alert(["wings", "burgers"], ["happy hour", "wings"]))
+        self.assertIsNone(self.alert(["wings"], ["happy hour"]))
+        self.assertIsNone(self.alert(["wings"], None))
+
+    def test_a_kind_typed_the_everyday_way_still_counts(self):
+        # each of these used to match nothing: the switch showed on and no daily alert was ever sent
+        for typed, category in (("burger", "burgers"), ("taco", "tacos"), ("happy hours", "happy hour"),
+                                ("happy hour.", "happy hour")):
+            with self.subTest(typed):
+                self.assertIsNotNone(self.alert([typed], ["drinks", category]))
+
+    def test_but_not_a_word_inside_another(self):
+        self.assertIsNone(self.alert(["tea"], ["steak"]))
+        self.assertIsNone(self.alert(["beer"], ["drinks"]))  # another word altogether still matches nothing
+        self.assertIsNone(self.alert(["wings"], [""]))
+
+
+@unittest.skipUnless(notify, "pywebpush isn't installed (pip install -r pipeline/requirements.txt)")
 class SendLoop(unittest.TestCase):
     """main() with the network faked: the worker's /subscriptions reply, /unsubscribe calls and webpush()."""
 
