@@ -55,6 +55,7 @@ export const never = () => new Promise(() => {}); // a connection that stalls: n
  *   position       { lat, lng } answers at once | "denied" | "pending" (never answers)
  *   notification   "default" | "granted" | "denied";  notificationAnswer: what the visitor answers when asked
  *   sw             "ok" | "never-active" (installs but never becomes ready) | "fail" (can't register)
+ *   controlled     true = a service worker from an earlier visit is already in charge of the page (default: a first visit)
  *   fetch          (url, init) => reply(...) | never()        (none given = "Failed to fetch")
  */
 export function open(o = {}) {
@@ -64,7 +65,7 @@ export function open(o = {}) {
   const el = (id) => { if (!els.has(id)) els.set(id, new El(id)); return els.get(id); };
   const lookPicks = ["auto", "day", "night"].map((v) => { const e = new El(); e.dataset.lookPick = v; return e; });
   const viewBtns = ["list", "map"].map((v) => { const e = new El(); e.dataset.view = v; return e; });
-  const docListeners = {}, winListeners = {}, timers = [], intervals = [];
+  const docListeners = {}, winListeners = {}, swListeners = {}, timers = [], intervals = [];
   const log = { fetches: [], history: [], notifications: [], warnings: [], errors: [], watches: 0, watchesCleared: 0 };
   let nowMs = opt.now;
   class FakeDate extends Date {
@@ -99,6 +100,9 @@ export function open(o = {}) {
     async register() { if (opt.sw === "fail") throw new Error("install failed"); return swReg; },
     get ready() { return opt.sw === "ok" ? Promise.resolve(swReg) : new Promise(() => {}); }, // never active: never settles, as in browsers
     async getRegistration() { return opt.sw === "ok" ? swReg : undefined; },
+    // No worker is in charge of a first visit's page; one takes charge a moment later (b.workerTakesOver()).
+    controller: opt.controlled ? {} : null,
+    addEventListener(t, fn, o) { (swListeners[t] ||= []).push({ fn, once: !!(o && o.once) }); },
   };
   const Notification = function (title, opts) { log.notifications.push({ title, ...opts }); };
   Notification.permission = opt.notification;
@@ -150,6 +154,7 @@ export function open(o = {}) {
     async pick(id, dataset) { el(id).onclick({ target: { closest: () => ({ dataset }) } }); await settle(); },   // a chip inside #cats, #cityPanel, …
     async tap(id) { el(id).click(); await settle(); },   // not awaited: a tap that is still being dealt with must not hold the test
     async back(url, state = null) { const u = new URL(url, ORIGIN); location.pathname = u.pathname; location.search = u.search; location.hash = u.hash; history.state = state; b.winEvent("popstate", {}); await settle(); },
+    async workerTakesOver() { serviceWorker.controller = {}; for (const l of (swListeners.controllerchange || []).splice(0)) { l.fn(); if (!l.once) swListeners.controllerchange.push(l); } await settle(); },
     async tabShown() { b.docEvent("visibilitychange"); await settle(); },
     screen() { return { count: el("count").textContent, status: el("status").textContent, list: el("listTop").innerHTML + el("listBottom").innerHTML, city: el("cityName").textContent, updated: el("updated").textContent }; },
     // The same tab reloaded (or restored): same address, same saved things, same note on the history entry.

@@ -280,7 +280,9 @@ everything (the hiding rule in `styles.css` is inside `@media (max-width: 1023px
 
 **Offline copy.** `sw.js` asks the network first and uses the saved copy when there is no connection,
 and also when the host answers "try later" (429) or with a server error (500 and up). Other answers
-(a 404, a map tile from another site) are passed on as they are.
+(a 404, a map tile from another site) are passed on as they are. A first visit downloads its deals
+before the worker exists, so when the worker takes charge of that page `app.js` asks for the shown
+city's file once more, quietly, and the worker saves it: one visit is enough for the deals to show offline.
 
 **The app in tests.** `tests/app.test.mjs` runs the real `app.js` in a pretend browser
 (`tests/pretend-browser.mjs`: blank elements, a clock and timers the test controls, a fetch the test

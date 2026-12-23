@@ -413,6 +413,24 @@ test("visitors are never shown the browser's own error text", async () => {
   assert.equal(b.screen().status, "Couldn't load deals right now (unexpected file). Try again");
 });
 
+test("on a first visit the deals are asked for once more when the service worker takes charge, so it has a copy for offline", async () => {
+  const b = open({ ...edmonton, fetch: serve(file()) });     // a first visit: no service worker is in charge of the page yet
+  await b.settle();
+  assert.equal(b.log.fetches.length, 1);                     // this download left before the worker existed, so the worker never saw it
+  const before = JSON.stringify(b.screen());
+  await b.workerTakesOver();
+  assert.deepEqual(b.log.fetches, [b.log.fetches[0], b.log.fetches[0]]);   // the same address once more: the worker saves this one
+  assert.equal(JSON.stringify(b.screen()), before);          // quietly: nothing on screen changes
+  assert.equal(b.state.load, "ready");
+  await b.workerTakesOver();
+  assert.equal(b.log.fetches.length, 2);                     // once only
+
+  const back = open({ ...edmonton, fetch: serve(file()), controlled: true });   // a later visit: the worker already saw the download
+  await back.settle();
+  await back.workerTakesOver();
+  assert.equal(back.log.fetches.length, 1);
+});
+
 test("a tab left open and in view asks for newer deals once they're old (at most hourly) and says when they're a day old", async () => {
   const b = open({ ...edmonton, fetch: serve(file()) });    // the file is 13.4 h old at opening
   await b.settle();
