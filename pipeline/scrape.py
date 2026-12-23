@@ -537,7 +537,7 @@ def render_page(url, sandbox):
     """In the separate copy: open `url` in Chromium and write its HTML to stdout (nothing if over PAGE_BYTES).
     The browser runs in Chromium's sandbox, can't download files, doesn't run the site's service worker,
     and every request it makes passes browser_may_load() first."""
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError as GaveUpWaiting, sync_playwright
     with sync_playwright() as p:
         try:
             b = p.chromium.launch(chromium_sandbox=sandbox, env=browser_env())
@@ -547,7 +547,16 @@ def render_page(url, sandbox):
             ctx = b.new_context(user_agent=UA, accept_downloads=False, service_workers="block")
             ctx.route("**/*", lambda route: route.continue_() if browser_may_load(route.request.url) else route.abort())
             pg = ctx.new_page()
-            pg.goto(url, timeout=25000, wait_until="networkidle")
+            try:
+                pg.goto(url, timeout=25000, wait_until="networkidle")
+            except GaveUpWaiting:
+                # "networkidle" waits for the page to stop talking to its server, and some never do: behind the
+                # filter above, a tracking request can go on for good without reporting back (A&W, Pizza 73
+                # and Taco Bell had drawn their pages, Dec 2026, and were thrown away after the 25 s). A page
+                # that has drawn by then is kept. One still showing under 300 characters (the line read_site()
+                # draws for an empty shell) fails as before: handed back, it would be read as "no deals".
+                if len(visible_text(pg.content())) < 300:
+                    raise
             html = pg.content().encode("utf-8", "replace")
         finally:
             b.close()
