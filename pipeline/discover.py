@@ -6,6 +6,7 @@ others: data/<city>/restaurants.json). The area searched is the city's "bbox" in
 Usage:  python pipeline/discover.py              (every city)
         python pipeline/discover.py vancouver    (one city)
 """
+import calendar
 import collections
 import json
 import os
@@ -103,10 +104,15 @@ def address(t):
     return t.get("addr:full") or street or ""
 
 
+# A copy of the map up to a week old is still newer than last Sunday's list; an older one would undo it.
+MAX_MAP_AGE_DAYS = 7
+
+
 def places_in(r) -> list:
     """The places in one server's answer. Raises, in plain words, if the answer can't be used: a full
-    server answers with an error code, a broken one with a web page, and one that ran out of time with
-    an empty or partial list and a "remark" saying so."""
+    server answers with an error code, a broken one with a web page, one that ran out of time with
+    an empty or partial list and a "remark" saying so, and one that has fallen behind with a copy of the
+    map that is weeks old (14 and 20 Dec 2026: closed places came back and the newest were marked missing)."""
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}")
     try:
@@ -118,6 +124,12 @@ def places_in(r) -> list:
     remark = str(body.get("remark") or "")
     if "error" in remark.lower():
         raise RuntimeError(f"gave up part-way: {remark[:120]}")
+    try:  # every answer says when its copy of the map was last brought up to date; no date, no check
+        updated = calendar.timegm(time.strptime(body["osm3s"]["timestamp_osm_base"], "%Y-%m-%dT%H:%M:%SZ"))
+    except (KeyError, TypeError, ValueError):
+        updated = None
+    if updated is not None and time.time() - updated > MAX_MAP_AGE_DAYS * 86400:
+        raise RuntimeError(f"its copy of the map is {int((time.time() - updated) // 86400)} days old")
     return body["elements"]
 
 
