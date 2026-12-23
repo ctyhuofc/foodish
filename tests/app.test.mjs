@@ -308,6 +308,31 @@ test("a sign-up the alerts service never received is sent again on the next open
   assert.equal(w.posts.length, 3);                           // once it's through, later opens leave it alone
 });
 
+test("a change to 'only these kinds' that can't be saved leaves the daily switch on, and says so", async () => {
+  const w = alertsWorld();
+  let b = await w.open({ ...edmonton, notification: "granted" });
+  await b.tap("pushDaily");
+  w.up = false;                                              // the service can't be reached at that moment
+  b.el("pushCats").value = "wings";
+  b.el("pushCats").onchange();
+  await b.settle();
+  assert.equal(b.saved("pushDaily"), true);                  // it used to go to off, while the alerts kept arriving
+  assert.equal(b.el("pushDaily").getAttribute("aria-pressed"), "true");
+  assert.equal(b.el("alertsMsg").textContent, "Couldn't save that change right now. Please try again later.");
+  assert.ok(w.sub && w.stored, "the sign-up is still there, so 'on' is the truth");
+  w.up = true;
+  await w.open({}, b);                                       // the next open sends the change by itself
+  assert.deepEqual(w.stored.categories, ["wings"]);
+  // a first sign-up that fails still ends with the switch off: nothing is stored then
+  const first = alertsWorld();
+  first.up = false;
+  b = await first.open({ ...edmonton, notification: "granted" });
+  await b.tap("pushDaily");
+  assert.equal(b.el("alertsMsg").textContent, SETUP_FAILED);
+  assert.equal(b.saved("pushDaily"), false);
+  assert.equal(b.el("pushDaily").getAttribute("aria-pressed"), "false");
+});
+
 // ---------- loading ----------
 test("a download that stalls ends in 'Try again' after 20 s, and trying again works", async () => {
   const b = open({ ...edmonton, fetch: never });

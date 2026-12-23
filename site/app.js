@@ -1050,11 +1050,19 @@
     }
     if (!("Notification" in window) && (want.nearbyWatch || want.pushDaily)) { msg.textContent = "This browser can't show notifications."; return; }
     const cats = pushCatsList();
+    const edit = store.get("pushDaily", false) && want.pushDaily; // already on and staying on: the kinds box was changed
     store.set("nearbyWatch", want.nearbyWatch); store.set("pushDaily", want.pushDaily); store.set("pushCats", cats.join(", "));
     want.nearbyWatch ? startWatch() : stopWatch();
     if (pushSupported && "pushDaily" in change) {
       try { await pushSubscription(want.pushDaily, state.me || cityCentre(), cats); }
-      catch { msg.textContent = "Couldn't set up daily alerts right now. Please try again later."; store.set("pushDaily", false); }
+      catch {
+        // A first sign-up that fails has nothing stored, so the switch goes back to off. A change to the kinds
+        // that fails leaves the earlier sign-up where it was and its alerts still arrive: the switch stays on
+        // (it used to say off while the alerts kept coming). The note of what the service holds is dropped, so
+        // the next open sends the new kinds by itself (reconcilePush).
+        if (edit) { msg.textContent = "Couldn't save that change right now. Please try again later."; store.set("pushPosted", null); }
+        else { msg.textContent = "Couldn't set up daily alerts right now. Please try again later."; store.set("pushDaily", false); }
+      }
     }
     syncAlertsBadge(); syncAlertsUI();
   }
