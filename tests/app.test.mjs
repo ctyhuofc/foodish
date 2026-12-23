@@ -440,7 +440,7 @@ test("visitors are never shown the browser's own error text", async () => {
   assert.equal(b.screen().status, "Couldn't load deals right now (unexpected file). Try again");
 });
 
-test("on a first visit the deals are asked for once more when the service worker takes charge, so it has a copy for offline", async () => {
+test("the deals are asked for once more when a service worker takes charge (a first visit, or an app update), so it has a copy for offline", async () => {
   const b = open({ ...edmonton, fetch: serve(file()) });     // a first visit: no service worker is in charge of the page yet
   await b.settle();
   assert.equal(b.log.fetches.length, 1);                     // this download left before the worker existed, so the worker never saw it
@@ -452,10 +452,13 @@ test("on a first visit the deals are asked for once more when the service worker
   await b.workerTakesOver();
   assert.equal(b.log.fetches.length, 2);                     // once only
 
-  const back = open({ ...edmonton, fetch: serve(file()), controlled: true });   // a later visit: the worker already saw the download
+  const back = open({ ...edmonton, fetch: serve(file()), controlled: true });   // a later visit: the worker in charge saw the download and saved it
   await back.settle();
-  await back.workerTakesOver();
   assert.equal(back.log.fetches.length, 1);
+  await back.workerTakesOver();                              // an app update: a new worker takes over and throws the old worker's saved copy away
+  assert.deepEqual(back.log.fetches, [back.log.fetches[0], back.log.fetches[0]]);   // so the deals are asked for once more here too
+  await back.workerTakesOver();
+  assert.equal(back.log.fetches.length, 2);                  // once only
 });
 
 test("a tab left open and in view asks for newer deals once they're old (at most hourly) and says when they're a day old", async () => {

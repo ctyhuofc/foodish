@@ -1347,9 +1347,10 @@
     syncAlertsBadge();
     registerSW().then(reconcilePush);
     // A first visit asks for its deals before the service worker exists, so the worker never sees that download and
-    // has nothing to show if the next open is offline. When the worker takes charge of this page, ask for the shown
-    // city's file once more so it keeps a copy. Not load(): nothing on screen should flash or be redrawn.
-    if ("serviceWorker" in navigator && !navigator.serviceWorker.controller)
+    // has nothing to show if the next open is offline. The same after an app update: the new worker throws away what
+    // the old one saved, deals included. When a worker takes charge of this page, ask for the shown city's file once
+    // more so it keeps a copy. Not load(): nothing on screen should flash or be redrawn.
+    if ("serviceWorker" in navigator)
       navigator.serviceWorker.addEventListener("controllerchange", () => { fetch(city().dataUrl).catch(() => {}); }, { once: true });
     retryUnsubscribes();
     if (!countVisit()) document.querySelector("script[data-goatcounter]")?.addEventListener("load", countVisit, { once: true });

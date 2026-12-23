@@ -283,6 +283,8 @@ and also when the host answers "try later" (429) or with a server error (500 and
 (a 404, a map tile from another site) are passed on as they are. A first visit downloads its deals
 before the worker exists, so when the worker takes charge of that page `app.js` asks for the shown
 city's file once more, quietly, and the worker saves it: one visit is enough for the deals to show offline.
+It does the same when an updated worker takes over from an old one (a new `CACHE` name throws the old
+saved copy away), so the deals also show offline right after an app update.
 
 **The app in tests.** `tests/app.test.mjs` runs the real `app.js` in a pretend browser
 (`tests/pretend-browser.mjs`: blank elements, a clock and timers the test controls, a fetch the test
