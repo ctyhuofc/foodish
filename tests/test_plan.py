@@ -39,6 +39,9 @@ class MatchesTheOldWorkflow(unittest.TestCase):
                 if schedule == "17 10 * * *" and age is not None and age < plan.DAILY_FRESH_HOURS:
                     # deliberate change: skip if the exact 4 am trigger (worker/cron) already refreshed
                     want = (want[0], False, want[2])
+                if schedule == "5 9 * * 0" and age is not None and age < plan.DAILY_FRESH_HOURS:
+                    # deliberate change: GitHub starts the weekly run hours after the 4 am read, so it only finds restaurants
+                    want = (want[0], False, want[2])
                 self.assertEqual((p.discover, p.scrape, p.notify), want)
 
 
@@ -82,6 +85,16 @@ class Guards(unittest.TestCase):
         # without the 4 am trigger, yesterday's refresh is the newest: the daily run still does its job
         for yesterday in (16, 18.3, 24, 30):
             self.assertTrue(plan.decide("schedule", "17 10 * * *", deals_age_hours=yesterday).scrape, yesterday)
+
+    def test_weekly_run_does_not_read_every_site_again_after_the_4am_read(self):
+        # Sun 20 Dec 2026: the 4 am trigger refreshed at 10:00 UTC, GitHub started the weekly schedule at 15:12 UTC
+        # and every site was read a second time the same morning.
+        p = plan.decide("schedule", "5 9 * * 0", deals_age_hours=5)
+        self.assertEqual((p.discover, p.scrape, p.notify), (True, False, False))
+        # old deals, or a city with no deals file yet: the weekly run still reads
+        for age in (24, None):
+            p = plan.decide("schedule", "5 9 * * 0", deals_age_hours=age)
+            self.assertEqual((p.discover, p.scrape, p.notify), (True, True, False), age)
 
     def test_4am_trigger_is_a_manual_scrape(self):
         p = plan.decide("workflow_dispatch", task="scrape", deals_age_hours=24)

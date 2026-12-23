@@ -40,7 +40,7 @@ SCHEDULES = {
     "47 11 * * *": BACKUP,   # 5:47 am: refresh only if the 4 am run didn't happen (GitHub can drop or delay runs)
     "23 13 * * *": BACKUP,   # 7:23 am: same rule
     "15 22 * * *": NOTIFY,   # 4:15 pm: send daily alerts, only if the exact 3:45 pm trigger (worker/cron) didn't
-    "5 9 * * 0": WEEKLY,     # Sunday 3:05 am: re-discover restaurants, then refresh deals
+    "5 9 * * 0": WEEKLY,     # Sunday 3:05 am: re-discover restaurants; refresh deals only if the 4 am run hasn't
 }
 # Times daily.yml used to list. GitHub can start a run hours after its time, so one queued for an old
 # time may still turn up after the change: it does nothing, instead of failing as "unknown".
@@ -79,6 +79,11 @@ def decide(event: str, schedule: str = "", task: str = "", *, restaurants_empty:
         if role is None:
             raise ValueError(f"Unknown schedule {schedule!r}: add it to SCHEDULES in pipeline/plan.py")
         if role == WEEKLY:
+            # GitHub starts this hours after the exact 4 am trigger (9 am to 7 pm in Dec 2026), and it used to read
+            # every site a second time each Sunday. Newly found restaurants are read at the next 4 am run.
+            if deals_age_hours is not None and deals_age_hours < DAILY_FRESH_HOURS:
+                return Plan(True, False, False,
+                            f"weekly: find restaurants (deals already refreshed {deals_age_hours:.1f} h ago)")
             return Plan(True, True, False, "weekly: find restaurants, then refresh deals")
         if role == NOTIFY:
             if alerts_age_hours is not None and 0 <= alerts_age_hours < ALERTS_FRESH_HOURS:

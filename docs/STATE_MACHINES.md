@@ -217,7 +217,7 @@ deals, when did alerts last go out, how late did GitHub start this run)* into th
 | `47 11 * * *`, `23 13 * * *` backups | if list empty | only if deals are 12 h+ old | no |
 | Manual `notify` from the exact 3:45 pm trigger (`worker/cron`) | no | no | yes |
 | `15 22 * * *` alerts backup (4:15 pm) | if list empty | no | only if no alerts went out in the last 12 h **and** GitHub started it at most 3.5 h late |
-| `5 9 * * 0` weekly (Sun 3:05 am) | yes | yes | no |
+| `5 9 * * 0` weekly (Sun 3:05 am) | yes | yes, unless refreshed in the last 12 h (GitHub starts it hours after the 4 am read; newly found restaurants are read at the next 4 am run) | no |
 | Manual `all` | yes | yes | yes |
 | Manual `discover` / `scrape` / `notify` / `pages` | that job only (`scrape` also discovers if the list is empty) | | |
 
