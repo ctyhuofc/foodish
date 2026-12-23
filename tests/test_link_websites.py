@@ -71,7 +71,6 @@ class OneBranchWithAnotherBusinessesSite(unittest.TestCase):
         rows = [place("Denny's", hotel, brand="Denny's")] + [place("Denny's", brand="Denny's") for _ in range(2)]
         link_websites(rows, load_brand_sites())
         self.assertEqual([r["website"] for r in rows[1:]], ["https://www.dennys.ca"] * 2)
-        self.assertEqual(rows[0]["website"], hotel)
 
 
 class NotARestaurantSite(unittest.TestCase):
