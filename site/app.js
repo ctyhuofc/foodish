@@ -845,7 +845,11 @@
     // The NOW label sits just to the right of its line. Near the right-hand end of the track there is no room for it there
     // (on a laptop "11:55 NOW" ran past the edge of the window and lost its last word), so it sits on the left instead.
     // The SUNSET label always stays on the right: on the left it would be printed over the NOW label on summer evenings.
-    const nowAt = pos(now.mins) > 85 ? `right:calc(${100 - pos(now.mins)}% + 6px)` : `left:calc(${pos(now.mins)}% + 6px)`;
+    // In the last couple of hours before sunset the two lines are close, and "4:30 NOW" on the right of its line was
+    // printed on top of "SUNSET 5:17", so then too the NOW label sits on the left. "Close" is 17% of the track: the
+    // label is 63 px wide and the narrowest track a computer gets is about 390 px (a window near 1085 px wide), which is 16%.
+    const toSunset = sunset ? pos(sun.set) - pos(now.mins) : -1;
+    const nowAt = pos(now.mins) > 85 || (toSunset >= 0 && toSunset < 17) ? `right:calc(${100 - pos(now.mins)}% + 6px)` : `left:calc(${pos(now.mins)}% + 6px)`;
     const needle = today && now.mins >= from ? `<div class="needle" style="left:${pos(now.mins)}%"></div><span class="flag" style="${nowAt}">${clock(now.mins)} NOW</span>` : "";
     el.innerHTML = `<div class="tt-rows" role="img" aria-label="Timetable of ${places.length} places from ${shortAP(from)} to ${shortAP(to)}">${rows}<div class="tt-marks" aria-hidden="true">${needle}${sunset}</div></div><div class="tt-axis" aria-hidden="true">${ticks.join("")}</div>`;
   }

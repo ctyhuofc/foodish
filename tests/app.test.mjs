@@ -231,6 +231,22 @@ test("the SUNSET label stays on the right of its line, clear of the NOW label", 
   assert.match(html, /class="sunset-flag" style="left:calc\((8[5-9]|9\d)[\d.]*% \+ 6px\)">SUNSET 9:\d\d</);
 });
 
+test("shortly before sunset the NOW label sits on the left of its line, clear of the SUNSET label", async () => {
+  const data = file();
+  data.deals = [deal("l1", "Late happy hour", "r1", { start: "16:00", end: "23:59" })];
+  const marks = async (now) => {
+    const b = open({ ...edmonton, now: Date.parse(now), desktop: true, fetch: serve(data) });
+    await b.settle();
+    const html = b.el("timetable").innerHTML;
+    assert.match(html, /class="sunset-flag" style="left:calc\(60\.\d+% \+ 6px\)">SUNSET 5:1\d</);   // the SUNSET label never moves
+    return html.match(/class="flag" style="([^"]*)">([^<]*)</).slice(1);
+  };
+  assert.deepEqual(await marks("2026-12-23T20:00:00Z"), ["left:calc(33.33333333333333% + 6px)", "2:00 NOW"]);   // Wednesday 23 December, 2 pm: sunset is over three hours off, so to the right of the line, as ever
+  const [style, words] = await marks("2026-12-23T22:40:00Z");                                                   // 4:40 pm: sunset is at about 5:17, and Daylight ends at about 4:47
+  assert.equal(words, "4:40 NOW");
+  assert.match(style, /^right:calc\(44\.4\d*% \+ 6px\)$/);   // it used to be left:calc(55.55% + 6px), which printed "4:40 NOW" on top of "SUNSET 5:17"
+});
+
 test("a deal 'until midnight' with no start is on in the evening, with the time left counted to midnight", async () => {
   const data = file();
   data.deals = [deal("m1", "Late happy hour", "r1", { start: null, end: "00:00", categories: ["drinks"] })];
