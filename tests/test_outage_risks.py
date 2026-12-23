@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pipeline"))
 import cities  # noqa: E402
 import discover  # noqa: E402
+import health  # noqa: E402
 import llm  # noqa: E402
 import scrape  # noqa: E402
 import site_state as ss  # noqa: E402
@@ -283,6 +284,47 @@ class AReadThatWasOnlyPartlyThere(CityRuns):
         outcome, _, deals = self.run_day(text=None, status=ss.READ_NEEDS_BROWSER)
         self.assertEqual((outcome, [d["title"] for d in deals]), (ss.UNREACHABLE, ["Wing night"]))
         self.assertEqual((self.run_day(today=day(1))[0], len(self.asked)), (ss.UNCHANGED, 1))  # and no second AI call
+
+    # What the reader notes when the browser did draw the page and it is still next to nothing: a "checking your
+    # browser" page of 73 characters, which hundreds of sites answered with on 13, 15, 20 and 22 Dec 2026.
+    STUB = {"js_page": True, "home_chars": 73}
+
+    def test_a_nearly_empty_page_for_a_day_keeps_the_sites_deals(self):
+        self.run_day(today=day(-1))
+        outcome, _, deals = self.run_day(text="", facts=self.STUB)
+        self.assertEqual((outcome, [d["title"] for d in deals]), (ss.UNREACHABLE, ["Wing night"]))
+        self.assertEqual(json.loads(self.city.report.read_text())["sites"]["wings.example"]["status"], ss.READ_EMPTY_PAGE)
+        self.assertEqual((self.run_day(today=day(1))[0], len(self.asked)), (ss.UNCHANGED, 1))  # the page is back: nothing to pay
+
+    def test_the_summary_lists_it_with_the_pages_the_browser_couldnt_draw_not_as_an_error(self):
+        self.run_day(today=day(-1))
+        self.run_day(text="", facts=self.STUB)
+        text = "\n".join(health.summary(self.city))
+        self.assertNotIn("Chains we couldn't read", text)  # on a bad morning that list would be 600 sites long
+        self.assertIn("JavaScript-only sites with no readable text:** wings.example", text)
+
+    def test_a_nearly_empty_page_costs_nothing_at_a_site_with_no_deals_either(self):
+        self.run_day(today=day(-1), found=())  # a real page, read by the AI, no deals on it
+        self.assertEqual(self.run_day(text="", facts=self.STUB)[0], ss.UNREACHABLE)
+        self.assertEqual((self.run_day(today=day(1))[0], len(self.asked)), (ss.UNCHANGED, 1))
+
+    def test_a_site_that_is_always_nearly_empty_still_has_no_deals(self):
+        nothing_new = scrape.fingerprint("")
+        nothing_old = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"  # the same, saved before Dec 2026
+        for saved in (nothing_new, nothing_old):
+            self.save_cache({"hash": saved, "pv": llm.PROMPT_VERSION, "ok_at": day(-1), "deals": []})
+            self.assertEqual(self.run_day(text="", facts=self.STUB)[0], ss.UNCHANGED, saved)
+            self.assertEqual(self.cache()["wings.example"]["ok_at"], day())  # read today: it never drifts to "gone"
+
+    def test_a_page_nearly_empty_for_two_weeks_is_taken_at_its_word(self):
+        self.save_cache({"hash": "old", "pv": llm.PROMPT_VERSION, "ok_at": day(-15), "deals": [dict(WING_NIGHT, days=[3])]})
+        outcome, _, deals = self.run_day(text="", facts=self.STUB)
+        self.assertEqual((outcome, deals), (ss.NO_DEALS, []))
+
+    def test_a_short_page_that_isnt_the_restaurants_own_is_still_read_as_no_deals(self):
+        self.run_day(today=day(-1))
+        outcome, _, deals = self.run_day(text="", facts={**self.STUB, "unconfirmed": True})
+        self.assertEqual((outcome, deals), (ss.NO_DEALS, []))
 
     def home_with_specials(self):
         return {"https://wings.example/": HOME.format(more='<a href="/specials">Specials</a><a href="/old-specials">Daily specials</a>'),

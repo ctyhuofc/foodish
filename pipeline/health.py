@@ -202,14 +202,14 @@ def summary(city: cities.City) -> list[str]:
 
     # Biggest losses: unreadable sites ranked by how many of the city's locations they cover
     failing = sorted(((v.get("locations", 0), k, v.get("status")) for k, v in sites.items()
-                      if v.get("status") not in (ss.READ_OK, ss.READ_NEEDS_BROWSER)), reverse=True)  # browser-only sites are listed below
+                      if v.get("status") not in (ss.READ_OK, ss.READ_NEEDS_BROWSER, ss.READ_EMPTY_PAGE)), reverse=True)  # browser-only sites are listed below
     if failing:
         lines += ["", "### Chains we couldn't read (most locations first)", "", "| Site | Locations | Problem |", "| --- | --- | --- |"]
         lines += [f"| {k} | {n} | {s} |" for n, k, s in failing[:10]]
 
     # Readable sites whose pages show no text: they need RENDER_JS=1 (JavaScript-only sites)
     js_only = sorted(((v.get("locations", 0), k) for k, v in sites.items()
-                      if v.get("status") == ss.READ_NEEDS_BROWSER or (v.get("status") == ss.READ_OK and v.get("js_page") and not v.get("deal_chars"))), reverse=True)
+                      if v.get("status") in (ss.READ_NEEDS_BROWSER, ss.READ_EMPTY_PAGE) or (v.get("status") == ss.READ_OK and v.get("js_page") and not v.get("deal_chars"))), reverse=True)
     if js_only:
         lines += ["", f"**JavaScript-only sites with no readable text:** {', '.join(f'{k} ({n})' for n, k in js_only[:8])}. "
                       "The browser step reads these unless the GitHub variable `RENDER_JS` is `0`; if this list stays long, the browser couldn't render them either."]

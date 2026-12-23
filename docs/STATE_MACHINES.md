@@ -114,6 +114,10 @@ not as a changed page:
 - a page that JavaScript draws, on a day with no browser to draw it (the browser step failed, or the page
   wouldn't draw): read status `needs a browser, and there was none today` (`READ_NEEDS_BROWSER`). A short plain
   page that shows its deal words is read as it is.
+- a site read in full before, whose home page comes back with next to nothing on it even after the browser drew
+  it (a "checking your browser" page: under 300 characters, no deal text): read status `its page came back nearly
+  empty today` (`READ_EMPTY_PAGE`). A site whose page has always been that short is `no_deals` as before, and one
+  that stays that short for 14 days is then taken at its word.
 - a site read before, whose home page loads but one of its other pages fails in passing (500s, 429, too slow,
   can't connect): read status `one of its pages didn't load (...)`. A page that is gone (404) is just skipped.
   If it stays broken for 14 days the site is read with what loads.

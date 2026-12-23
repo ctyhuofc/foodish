@@ -1513,6 +1513,7 @@ def run_city(city, args):
     calls = changed = failed = 0
     breaker = ss.AIBreaker()
     stale_before = (dt.date.today() - dt.timedelta(days=STALE_DAYS)).isoformat()
+    nothing = (fingerprint(""), hashlib.sha256(b"").hexdigest())  # the fingerprint of a page with no deal text: new kind, old kind
     for k in keys:
         text, entry = texts[k], cache.get(k, {})
         if text is not None and report[k].get("partial") and entry.get("hash") and entry.get("ok_at", "") >= stale_before:
@@ -1522,6 +1523,17 @@ def run_city(city, args):
             # today counts as "couldn't read it": its deals are kept. If the page stays broken for
             # STALE_DAYS, the site is read as it is.
             report[k]["status"] = f"one of its pages didn't load ({report[k]['partial']})"
+            text = None
+        elif (text == "" and report[k].get("js_page") and report[k].get("home_chars", 300) < 300 and not report[k].get("unconfirmed")
+              and entry.get("hash") and entry["hash"] not in nothing and entry.get("ok_at", "") >= stale_before):
+            # The home page came back with next to nothing on it, even after the browser drew it: a "checking
+            # your browser" or "loading" page, at a site whose real page was read in the last STALE_DAYS. Taken
+            # at its word it meant "no deals": the saved deals were deleted, and the AI was paid to read the real
+            # page again the day after (on 13, 15 and 20 Dec 2026 hundreds of sites answered with the same
+            # 73 characters, and about 130 restaurants left the app each time). So today counts as "couldn't
+            # read it". A site whose page has always been this short has the fingerprint of nothing saved, and
+            # is read as before; one that stays this short for STALE_DAYS is then taken at its word.
+            report[k]["status"] = ss.READ_EMPTY_PAGE
             text = None
         h = fingerprint(text) if text is not None else None
         if h:
