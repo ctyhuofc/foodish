@@ -140,6 +140,24 @@ test("after midnight, a deal still on from last night is drawn from the left edg
   assert.deepEqual(barsOf(b, "The Pint"), [{ left: 0, width: 12.5 }]);   // 1 am to 2 am of eight hours; it used to be a sliver at the far right edge
 });
 
+test("another day's evening timetable leaves out deals that are over before it starts", async () => {
+  const data = file();
+  data.deals = [
+    deal("t1", "Early bird breakfast", "r1", { start: "07:00", end: "10:00" }),
+    deal("t2", "Evening wings", "r2", { start: "17:00", end: "20:00" }),
+    deal("t3", "Lunch combo", "r3", { start: "11:00", end: "14:00" }),
+    deal("t4", "Pizza night", "r3", { start: "18:00", end: "22:00" }),
+  ];
+  const b = open({ ...edmonton, url: "/?look=night", desktop: true, fetch: serve(data) });   // Tuesday 5:30 pm, Blue Hour
+  await b.settle();
+  await b.pick("daysDesk", { day: "3" });                    // the visitor picks Wednesday
+  assert.match(b.el("timetable").innerHTML, /from 4 pm to 12 am/);
+  assert.equal(barsOf(b, "The Pint"), null);                 // breakfast only: it used to take a row with an empty sliver at the left edge
+  assert.deepEqual(barsOf(b, "Wing Shack"), [{ left: 12.5, width: 37.5 }]);
+  assert.deepEqual(barsOf(b, "Boston Pizza"), [{ left: 25, width: 50 }]);   // its lunch deal isn't a second, empty bar
+  assert.match(b.screen().list, /Early bird breakfast/);     // the list below still has the whole day
+});
+
 test("a deal 'until midnight' with no start is on in the evening, with the time left counted to midnight", async () => {
   const data = file();
   data.deals = [deal("m1", "Late happy hour", "r1", { start: null, end: "00:00", categories: ["drinks"] })];

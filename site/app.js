@@ -791,7 +791,18 @@
     }
     if (today && now.mins > to) { from = Math.floor(now.mins / 60) * 60 - 120; to = from + 480; }
     const span = to - from, pos = (m) => Math.min(100, Math.max(0, ((m - from) / span) * 100));
-    const places = byPlace(sel).map((p) => {
+    // Where a deal's bar starts and ends, in minutes on the shown day's clock (the end may pass 1440).
+    const barOf = (i) => {
+      const s0 = DS.startOf(i.d) ?? 0, e0 = DS.toMins(i.d.end);
+      // Still on from last night (10 pm to 2 am, and it's 1:30 am): it began yesterday, so the bar runs from the
+      // left edge to 2 am, the way endsAt() reads it. On today's clock it would sit a whole day to the right.
+      const tail = today && i.status === ST.ON_NOW && e0 != null && e0 <= s0 && now.mins < e0;
+      return { s: tail ? s0 - 1440 : s0, e: e0 == null ? to : e0 <= s0 && !tail ? e0 + 1440 : e0, open: e0 == null };
+    };
+    // Another day keeps the fixed window (4 pm to midnight in Blue Hour), so deals wholly outside it are left out:
+    // breakfast and lunch start earliest, and used to fill the ten rows with empty slivers. The list has them all.
+    const inWindow = (i) => { const b = barOf(i); return b.s < to && b.e > from; };
+    const places = byPlace(today ? sel : sel.filter(inWindow)).map((p) => {
       const on = p.items.some((i) => i.status === ST.ON_NOW);
       const s = Math.min(...p.items.map((i) => DS.startOf(i.d) ?? from));
       return { ...p, on, s };
@@ -801,14 +812,9 @@
     const rows = places.map((p) => {
       const spans = new Map();
       for (const i of p.items) {
-        const s0 = DS.startOf(i.d) ?? 0, e0 = DS.toMins(i.d.end);
-        // Still on from last night (10 pm to 2 am, and it's 1:30 am): it began yesterday, so the bar runs from the
-        // left edge to 2 am, the way endsAt() reads it. On today's clock it would sit a whole day to the right.
-        const tail = today && i.status === ST.ON_NOW && e0 != null && e0 <= s0 && now.mins < e0;
-        const s = tail ? s0 - 1440 : s0;
-        const e = e0 == null ? to : e0 <= s0 && !tail ? e0 + 1440 : e0;
+        const { s, e, open } = barOf(i);
         const key = s + "-" + e;
-        if (!spans.has(key)) spans.set(key, { s, e, items: [], open: e0 == null, on: i.status === ST.ON_NOW });
+        if (!spans.has(key)) spans.set(key, { s, e, items: [], open, on: i.status === ST.ON_NOW });
         spans.get(key).items.push(i);
       }
       const bars = [...spans.values()].map((b, idx, arr) => {
