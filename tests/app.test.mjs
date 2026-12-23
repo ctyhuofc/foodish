@@ -206,6 +206,20 @@ test("a place with three different deal times gets a row tall enough for all thr
   assert.doesNotMatch(rowOf("Boston Pizza"), /style="height:\d+px"/);                // a place with one or two bars keeps the usual row
 });
 
+test("late at night the NOW label sits on the left of its line, where there is room for it", async () => {
+  const data = file();
+  data.deals = [deal("l1", "Late happy hour", "r1", { start: "16:00", end: "23:59" })];
+  const flagAt = async (now) => {
+    const b = open({ ...edmonton, now: Date.parse(now), desktop: true, fetch: serve(data) });
+    await b.settle();
+    return b.el("timetable").innerHTML.match(/class="flag" style="([^"]*)">([^<]*)</).slice(1);
+  };
+  assert.deepEqual(await flagAt("2026-11-18T02:00:00Z"), ["left:calc(50% + 6px)", "8:00 NOW"]);   // Tuesday 8 pm, mid-track: to the right of the line, as ever
+  const [style, words] = await flagAt("2026-11-18T05:40:00Z");                                    // Tuesday 11:40 pm: the line is 20 minutes from the right edge
+  assert.equal(words, "11:40 NOW");
+  assert.match(style, /^right:calc\(4\.16\d*% \+ 6px\)$/);   // it used to be left:calc(95.83% + 6px), which ran off a laptop's screen and cut off the word NOW
+});
+
 test("a deal 'until midnight' with no start is on in the evening, with the time left counted to midnight", async () => {
   const data = file();
   data.deals = [deal("m1", "Late happy hour", "r1", { start: null, end: "00:00", categories: ["drinks"] })];

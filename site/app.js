@@ -841,8 +841,11 @@
     const ticks = [];
     for (let t = from; t <= to; t += 120) ticks.push(`<span style="left:${pos(t)}%">${t === from || t === to ? shortAP(t).toUpperCase() : clock(t).replace(":00", "")}</span>`);
     const sun = sunToday();
-    const sunset = today && sun && sun.set > from && sun.set < to ? `<div class="sunset" style="left:${pos(sun.set)}%"></div><span class="sunset-flag" style="left:calc(${pos(sun.set)}% + 6px)">SUNSET ${clock(sun.set)}</span>` : "";
-    const needle = today && now.mins >= from ? `<div class="needle" style="left:${pos(now.mins)}%"></div><span class="flag" style="left:calc(${pos(now.mins)}% + 6px)">${clock(now.mins)} NOW</span>` : "";
+    // A line's label sits just to its right. Near the right-hand end of the track there is no room for it there
+    // (on a laptop "11:55 NOW" ran past the edge of the window and lost its last word), so it sits on the left instead.
+    const flagAt = (p) => p > 85 ? `right:calc(${100 - p}% + 6px)` : `left:calc(${p}% + 6px)`;
+    const sunset = today && sun && sun.set > from && sun.set < to ? `<div class="sunset" style="left:${pos(sun.set)}%"></div><span class="sunset-flag" style="${flagAt(pos(sun.set))}">SUNSET ${clock(sun.set)}</span>` : "";
+    const needle = today && now.mins >= from ? `<div class="needle" style="left:${pos(now.mins)}%"></div><span class="flag" style="${flagAt(pos(now.mins))}">${clock(now.mins)} NOW</span>` : "";
     el.innerHTML = `<div class="tt-rows" role="img" aria-label="Timetable of ${places.length} places from ${shortAP(from)} to ${shortAP(to)}">${rows}<div class="tt-marks" aria-hidden="true">${needle}${sunset}</div></div><div class="tt-axis" aria-hidden="true">${ticks.join("")}</div>`;
   }
 
