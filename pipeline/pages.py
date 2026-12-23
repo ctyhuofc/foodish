@@ -197,7 +197,8 @@ def build(city: cities.City, others: list[cities.City]) -> list[str]:
     """Write one city's pages; returns their paths (relative to the site) for the sitemap."""
     CITY, OUT, base = city.name, city.pages, city.pages_dir
     data = json.loads(city.deals.read_text())
-    today = ds.now_in(city.timezone).date
+    now = ds.now_in(city.timezone)
+    today = now.date
     by_id = {r["id"]: r for r in data.get("restaurants", [])}
     deals = [d for d in data.get("deals", []) if live(d, today) and any(i in by_id for i in d.get("restaurant_ids", []))]
     deals.sort(key=lambda d: (-len(d.get("restaurant_ids", [])), (d.get("title") or "").lower()))
@@ -206,7 +207,11 @@ def build(city: cities.City, others: list[cities.City]) -> list[str]:
     except Exception:  # noqa: BLE001
         updated = today
 
-    day_counts = {i: sum(1 for d in deals if ds.runs_on(d, i)) for i in range(7)}
+    # A day's page is about the coming one of that day (today counts), as the app's day view is: a deal whose
+    # last day is this Friday is not on Monday's page.
+    coming = [(dt.date.fromisoformat(today) + dt.timedelta(days=(i - now.day) % 7)).isoformat() for i in range(7)]
+    by_day = [[d for d in deals if ds.runs_on(d, i) and ds.is_live(d, coming[i])] for i in range(7)]
+    day_counts = {i: len(by_day[i]) for i in range(7)}
     cat_counts: dict[str, int] = {}
     for d in deals:
         for c in d.get("categories") or []:
@@ -229,7 +234,7 @@ def build(city: cities.City, others: list[cities.City]) -> list[str]:
         written.append(f"{base}/{name}")
 
     for i, day in enumerate(DAY_LONG):
-        items = [d for d in deals if ds.runs_on(d, i)]
+        items = by_day[i]
         write(f"{slug(day)}.html", f"{day} restaurant deals in {CITY}",
               f"{len(items)} restaurant deals on {day}s in {CITY}: happy hours, wing nights, drink specials and more, checked daily.",
               f"{len(items)} deals on {day}s, from restaurants' own websites.", app_link(city, f"day={i}"), items)

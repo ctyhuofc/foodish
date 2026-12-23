@@ -292,6 +292,20 @@ class GeneratedPages(unittest.TestCase):
         self.assertEqual(sorted(out), sorted(["index.html", "happy-hour.html"] + [d.lower() + ".html" for d in pages.DAY_LONG]))
         self.assertIn("cat=happy+hour", out["happy-hour.html"])  # the address is encoded
 
+    def test_a_day_page_leaves_out_a_deal_that_ends_before_that_day_comes(self):
+        # built on Wednesday 18 Nov: the festive dinner's last day is Friday the 20th
+        deals = [{"title": "Steak night"}, {"title": "Festive dinner", "valid_until": "2026-11-20"}]
+        with mock.patch.object(pages.ds, "now_in", return_value=pages.ds.Moment("2026-11-18", 3, 600)):
+            out = self.build(deals)
+        for day in ("wednesday", "thursday", "friday"):
+            self.assertIn("Festive dinner", out[f"{day}.html"], day)
+        for day in ("saturday", "sunday", "monday", "tuesday"):  # the coming one is the 21st to the 24th
+            self.assertNotIn("Festive dinner", out[f"{day}.html"], day)
+            self.assertIn("Steak night", out[f"{day}.html"], day)
+            self.assertIn("1 deals on", out[f"{day}.html"], day)  # the heading counts what the page lists
+        self.assertIn("Friday <span>(2)</span>", out["index.html"])  # and so do the "By day" links
+        self.assertIn("Monday <span>(1)</span>", out["index.html"])
+
 
 if __name__ == "__main__":
     unittest.main()
