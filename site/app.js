@@ -991,7 +991,9 @@
     const t = setTimeout(() => reject(new Error(why)), ms);
     Promise.resolve(p).then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
   });
-  async function pushSubscription(on, spot, cats) {
+  // radiusKm: the alert's distance. The switch and the kinds box send the distance on screen, as they always
+  // have; a quiet re-post (reconcilePush) hands back the one the service already holds.
+  async function pushSubscription(on, spot, cats, radiusKm = Math.min(state.radius, 25)) {
     // If the service worker can't install (storage full, blocked, a failed download) "ready" never answers.
     // Waiting forever held both alert switches for the whole visit; now it gives up and the caller says so.
     const reg = await registerSW();
@@ -1002,12 +1004,13 @@
       if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(CFG.VAPID_PUBLIC_KEY) });
       const at = { lat: +spot.lat.toFixed(3), lng: +spot.lng.toFixed(3) };
       const res = await fetch(CFG.API_URL + "/subscribe", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ subscription: sub, ...at, radius_km: Math.min(state.radius, 25), categories: cats }) });
+        body: JSON.stringify({ subscription: sub, ...at, radius_km: radiusKm, categories: cats }) });
       if (!res.ok) throw new Error(`alerts service said ${res.status}`); // refused: the switch must not show "on"
       unsubList(sub.endpoint, "signed_up"); // this address is current again: never delete it later
       // What the service now holds, noted on the phone ("pushPosted"): reconcilePush reads it to tell when the
-      // service's copy is missing or for the wrong spot. Only written after the service said yes.
-      store.set("pushPosted", { endpoint: sub.endpoint, ...at });
+      // service's copy is missing or for the wrong spot, and to keep the alert's distance when it posts again.
+      // Only written after the service said yes.
+      store.set("pushPosted", { endpoint: sub.endpoint, ...at, radius_km: radiusKm });
     } else if (sub) {
       // Remember the address first, stop alerts in this browser straight away, then ask the service to delete
       // the sign-up. If that fails, the next open asks again (retryUnsubscribes) until it's done.
@@ -1081,7 +1084,9 @@
       const posted = store.get("pushPosted", null);
       // only a real fix moves the alerts: a city that is just being looked at (a link, the picker) never does
       if (!AS.signUpStale(posted, sub && sub.endpoint, posted && state.loc === LOC.PRECISE ? km(state.me, posted) : null)) return;
-      await pushSubscription(true, state.me || store.get("lastLoc", null) || cityCentre(), pushCatsList());
+      // The distance stays the one the alert was set up with: a "1 km" chip or a shared ?km=1 link changes what
+      // is on screen, not the alerts. Only with nothing noted is the distance on screen all there is to send.
+      await pushSubscription(true, state.me || store.get("lastLoc", null) || cityCentre(), pushCatsList(), (posted && posted.radius_km) || undefined);
     } catch { /* quiet */ } finally { state.alertsBusy = false; }
   }
   function b64ToU8(b64) {

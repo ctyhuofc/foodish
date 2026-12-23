@@ -273,16 +273,18 @@ test("a daily alert signed up downtown moves to where the visitor really is once
   const w = alertsWorld();
   let b = await w.open({ ...edmonton, notification: "granted" });   // a first visit: location not shared yet
   await b.tap("pushDaily");
-  assert.deepEqual([w.stored.lat, w.stored.lng], [53.544, -113.491]);        // downtown: all the app knew
+  assert.deepEqual([w.stored.lat, w.stored.lng, w.stored.radius_km], [53.544, -113.491, 5]);   // downtown, 5 km: all the app knew
+  await b.pick("radiusGroup", { radius: "1" });                              // browsing closer in is not a request to shrink the alerts
+  assert.equal(w.posts.length, 1);
   const home = north(-9800);                                                 // 9.8 km south
   b = await w.open({ location: "granted", position: home }, b);              // another day, location allowed, opened at home
   assert.equal(b.el("locText").textContent, "Near you");
   assert.deepEqual([w.stored.lat, w.stored.lng], [+home.lat.toFixed(3), +home.lng.toFixed(3)]);   // it used to stay downtown for good
   assert.equal(w.posts.length, 2);
+  assert.equal(w.stored.radius_km, 5);                                       // the move keeps the alert's own distance, not the "1 km" on screen
   b = await w.open({ position: north(-9500) }, b);                           // 300 m from there: not worth a new sign-up
   assert.equal(w.posts.length, 2);
-  // looking at another city, or choosing another distance, is not a request to move the alerts
-  await b.pick("radiusGroup", { radius: "1" });
+  // looking at another city is not a request to move the alerts
   await b.pick("cityPanel", { city: "vancouver" });
   b = await w.open({ url: "/?city=toronto", location: "prompt", position: "pending" }, b);
   assert.equal(b.state.city, "toronto");

@@ -142,7 +142,7 @@
   }
 
   // The daily heads-up is sent from the alerts service's copy of the sign-up, so the app notes on the phone
-  // what the service last accepted (the browser's notification address and the rounded spot) and posts the
+  // what the service last accepted (the browser's notification address, the rounded spot and the distance) and posts the
   // sign-up again, quietly, when that note is out of date: nothing noted or another address (the browser made
   // a new sign-up, or the last post never got through), or the phone has given a precise location more than
   // REPOST_KM from the noted spot (alerts switched on downtown before location was shared stayed downtown).
