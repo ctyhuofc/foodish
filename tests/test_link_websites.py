@@ -55,6 +55,25 @@ class LinkWebsites(unittest.TestCase):
             self.assertRegex(url, r"^https?://[^/\s]+\.[a-z]{2,}")
 
 
+class OneBranchWithAnotherBusinessesSite(unittest.TestCase):
+    """When only one branch lists a website and it is another business's, the owner's list must fill the rest.
+    Edmonton, Dec 2026: 3 Swiss Chalets on pfchangs.ca, 10 Denny's on a Sandman hotel page."""
+
+    def test_swiss_chalets_are_not_given_the_site_of_a_pf_changs_tagged_as_one(self):
+        rows = [place("P.F. Chang's", "https://pfchangs.ca", brand="Swiss Chalet")] + [
+            place("Swiss Chalet", brand="Swiss Chalet") for _ in range(3)]
+        link_websites(rows, load_brand_sites())
+        self.assertEqual([r["website"] for r in rows[1:]], ["https://www.swisschalet.com"] * 3)
+        self.assertEqual(rows[0]["website"], "https://pfchangs.ca")
+
+    def test_dennys_are_not_given_the_page_of_the_hotel_one_of_them_is_in(self):
+        hotel = "https://www.sandmanhotels.com/signature-edmonton-south/dining/dennys-restaurant"
+        rows = [place("Denny's", hotel, brand="Denny's")] + [place("Denny's", brand="Denny's") for _ in range(2)]
+        link_websites(rows, load_brand_sites())
+        self.assertEqual([r["website"] for r in rows[1:]], ["https://www.dennys.ca"] * 2)
+        self.assertEqual(rows[0]["website"], hotel)
+
+
 class NotARestaurantSite(unittest.TestCase):
     def test_directories_social_and_delivery_links_are_dropped(self):
         from discover import norm_site
