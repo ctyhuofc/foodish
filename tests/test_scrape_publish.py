@@ -83,5 +83,27 @@ class PublishStep(unittest.TestCase):
         self.assertEqual((out["observes_dst"], out["utc_offset_hours"]), (False, -6))
 
 
+class PublishingSavedDeals(unittest.TestCase):
+    """site_deals(): the published copy of a deal the robot saved earlier (no reading, no AI)."""
+    def publish(self, **times):
+        sites = scrape.group_sites([{"id": "osm-1", "name": "Sector 7", "lat": 49.28, "lng": -123.12, "address": "1 Main St",
+                                     "website": "https://sector7.example/"}])
+        saved = {"title": "Tuesday all-day happy hour", "days": [2], "applies_to": "all", **times}
+        cache = {"sector7.example": {"ok_at": "2026-12-22", "deals": [saved]}}
+        return scrape.site_deals(sites, cache, "2026-12-22", ["Vancouver"])[0][0]
+
+    def test_all_day_saved_as_from_midnight_is_published_as_all_day(self):
+        # "Happy Hour runs all day on Tuesdays", which the AI wrote as start 00:00 with no end: the app showed
+        # it as ON NOW "until close" from the first minute of Tuesday, when the place is shut.
+        import deal_state as ds
+        d = self.publish(start="00:00", end=None)
+        self.assertEqual((d["start"], d["end"]), (None, None))
+        self.assertEqual(ds.deal_state(d, ds.moment_from_local("2026-12-22T04:00")), ds.ALL_DAY)  # a Tuesday, 4 am
+
+    def test_a_deal_from_midnight_to_a_stated_time_is_left_alone(self):
+        d = self.publish(start="00:00", end="02:00")  # Toronto's "midnight to 2 am dollar dogs" is a real midnight deal
+        self.assertEqual((d["start"], d["end"]), ("00:00", "02:00"))
+
+
 if __name__ == "__main__":
     unittest.main()

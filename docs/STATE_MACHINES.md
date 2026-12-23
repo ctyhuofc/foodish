@@ -65,7 +65,9 @@ stateDiagram-v2
   before they are published; this is the second line of defence.
 - `all_day` is **never** "on now": we don't know the restaurant's hours. (Before this change the
   app showed all-day deals as "on now" at 2 am.) On a picked day with no time, a deal with no times is also
-  `all_day`, so it lands under "All day", not as a blank-time "Daytime" row.
+  `all_day`, so it lands under "All day", not as a blank-time "Daytime" row. An "all day" deal the AI saved as
+  "from 00:00" with no end is published with no times (`scrape.site_deals()`), so it is `all_day` as well;
+  midnight to a stated time (a midnight–2 am deal) is a real window and is left alone.
 - **Each city's clock:** deal times are in the deal's own city. Alberta has stayed on UTC-6 and British
   Columbia on UTC-7 year-round since 2026. Many devices' time-zone data still expect a November clock
   change, which would put every "on now" an hour off, so both versions use the fixed offsets

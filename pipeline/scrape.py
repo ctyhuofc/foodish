@@ -1344,6 +1344,11 @@ def site_deals(sites: dict, cache: dict, city_today: str, places: list[str]):
                 twin["restaurant_ids"] += [x for x in ids if x not in twin["restaurant_ids"]]
                 continue
             d = {kk: vv for kk, vv in d.items() if kk != "applies_to"}
+            if d.get("start") == "00:00" and not d.get("end"):
+                # "Happy hour all day on Tuesdays", which the AI sometimes writes as "from 00:00, no end". Published
+                # like that it was ON NOW "until close" from the first minute of the day, while the place is shut.
+                # With no times it is an all-day deal. From midnight to a stated time (to 2 am) is left as it is.
+                d["start"] = None
             d.update(id=f"{k}-{i}", restaurant_ids=ids, verified_at=ss.last_seen(cache[k]))
             first.setdefault(says, []).append((k, d))
             deals.append(d)
