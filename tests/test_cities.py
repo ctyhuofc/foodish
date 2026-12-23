@@ -76,7 +76,9 @@ class AppAgrees(unittest.TestCase):
             self.assertTrue(south <= c.bbox[0] and north >= c.bbox[2] and west <= c.bbox[1] and east >= c.bbox[3], c.id)
 
     def test_links_into_the_app(self):
-        self.assertEqual(pages.app_link(cities.get("edmonton"), "cat=wings"), "/?cat=wings")
+        # a page's own button names its city in every city: without it the app opens the visitor's last city
+        self.assertEqual(pages.app_link(cities.get("edmonton"), "cat=wings"), "/?city=edmonton&cat=wings")
+        self.assertEqual(pages.app_link(cities.get("edmonton"), "day=5"), "/?city=edmonton&day=5")
         self.assertEqual(pages.app_link(cities.get("edmonton")), "/")
         self.assertEqual(pages.app_link(cities.get("vancouver"), "day=3"), "/?city=vancouver&day=3")
         self.assertEqual(pages.app_link(cities.get("vancouver")), "/?city=vancouver")

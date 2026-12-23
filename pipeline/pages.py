@@ -85,8 +85,10 @@ def live(d: dict, today: str) -> bool:
 
 
 def app_link(city: cities.City, query: str = "") -> str:
-    """Link that opens the app in this city, e.g. /?cat=wings or /?city=vancouver&cat=wings."""
-    q = "&".join(x for x in (city.app_query, query) if x)
+    """Link that opens the app in this city, e.g. /?city=edmonton&cat=wings. A link with a filter always names
+    its city: in the app an address with no city means the visitor's last city, so the button on an Edmonton
+    wings page could open Vancouver's wings. The hub's plain button (no filter) stays as it was."""
+    q = "&".join(x for x in (f"city={city.id}" if query else city.app_query, query) if x)
     return "/?" + q if q else "/"
 
 

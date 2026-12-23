@@ -170,7 +170,7 @@ Everything that moves through stages (whether a deal is on now, what happens to 
 Run the tests: `python -m unittest discover -s tests && node --test tests/*.test.mjs` (they also run on GitHub for every change).
 
 ## Search pages and the daily health check
-- Every run also writes plain HTML pages Google can read: **foodish.ca/deals/** (one page per day and per deal type, e.g. `/deals/wings.html`, `/deals/wednesday.html`) plus `sitemap.xml` and `robots.txt`. The app itself draws deals with JavaScript, so search engines would otherwise see only "Loading today's deals…". Each page links into the app pre-filtered (`/?cat=wings`, `/?day=3`).
+- Every run also writes plain HTML pages Google can read: **foodish.ca/deals/** (one page per day and per deal type, e.g. `/deals/wings.html`, `/deals/wednesday.html`) plus `sitemap.xml` and `robots.txt`. The app itself draws deals with JavaScript, so search engines would otherwise see only "Loading today's deals…". Each page links into the app pre-filtered, in its own city (`/?city=edmonton&cat=wings`, `/?city=edmonton&day=3`).
 - **Getting them onto foodish.ca:** nothing to do. www.foodish.ca is this repo's `site/` folder, published by GitHub Pages (`.github/workflows/pages.yml`) after every daily run, so the pages, `sitemap.xml` and `robots.txt` go live with the deals.
 - After they're live, add the site in [Google Search Console](https://search.google.com/search-console) and submit `https://www.foodish.ca/sitemap.xml`.
 - Need to rebuild just the pages? Actions → *Foodish daily update* → Run workflow → task `pages`.
