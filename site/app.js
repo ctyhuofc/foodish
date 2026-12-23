@@ -801,8 +801,12 @@
     const rows = places.map((p) => {
       const spans = new Map();
       for (const i of p.items) {
-        const s = DS.startOf(i.d) ?? 0, e0 = DS.toMins(i.d.end);
-        const e = e0 == null ? to : e0 <= s ? e0 + 1440 : e0;
+        const s0 = DS.startOf(i.d) ?? 0, e0 = DS.toMins(i.d.end);
+        // Still on from last night (10 pm to 2 am, and it's 1:30 am): it began yesterday, so the bar runs from the
+        // left edge to 2 am, the way endsAt() reads it. On today's clock it would sit a whole day to the right.
+        const tail = today && i.status === ST.ON_NOW && e0 != null && e0 <= s0 && now.mins < e0;
+        const s = tail ? s0 - 1440 : s0;
+        const e = e0 == null ? to : e0 <= s0 && !tail ? e0 + 1440 : e0;
         const key = s + "-" + e;
         if (!spans.has(key)) spans.set(key, { s, e, items: [], open: e0 == null, on: i.status === ST.ON_NOW });
         spans.get(key).items.push(i);

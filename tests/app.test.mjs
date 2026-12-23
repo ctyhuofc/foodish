@@ -122,6 +122,24 @@ test("a deal whose days can't be read is shown on no day, not on every day", asy
   }
 });
 
+// ---------- the timetable on a wide screen ----------
+// Each place's bars as the timetable draws them: [{ left, width }] in percent of the track.
+const barsOf = (b, name) => {
+  const row = b.el("timetable").innerHTML.split(/<div class="tt-row(?=[ "])/).slice(1).find((r) => r.includes(`class="nm">${name}<`));
+  return row ? [...row.matchAll(/class="tt-bar[^"]*" style="left:([\d.]+)%;width:([\d.]+)%/g)].map((m) => ({ left: +m[1], width: +m[2] })) : null;
+};
+
+test("after midnight, a deal still on from last night is drawn from the left edge to its end", async () => {
+  const data = file();
+  data.deals = [deal("n1", "Late night wings", "r1", { days: [2], start: "22:00", end: "02:00" })];   // Tuesday 10 pm to 2 am
+  const b = open({ ...edmonton, now: Date.parse("2026-11-18T07:30:00Z"), desktop: true, fetch: serve(data) });   // Wednesday 1:30 am
+  await b.settle();
+  assert.equal(b.screen().count, "1");
+  assert.match(b.screen().list, /Until 2:00 am/);
+  assert.match(b.el("timetable").innerHTML, /from 1 am to 9 am/);
+  assert.deepEqual(barsOf(b, "The Pint"), [{ left: 0, width: 12.5 }]);   // 1 am to 2 am of eight hours; it used to be a sliver at the far right edge
+});
+
 test("a deal 'until midnight' with no start is on in the evening, with the time left counted to midnight", async () => {
   const data = file();
   data.deals = [deal("m1", "Late happy hour", "r1", { start: null, end: "00:00", categories: ["drinks"] })];
