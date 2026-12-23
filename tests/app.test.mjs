@@ -383,6 +383,19 @@ test("a returning visitor with location allowed sees deals from their last spot 
   assert.equal(b.el("locText").textContent, "Near you");
 });
 
+test("location refused with a last spot saved: the note names the last spot, not downtown", async () => {
+  const b = open({ storage: { city: "edmonton", lastLoc: north(2900) }, location: "prompt", position: "denied", fetch: serve(file()) });
+  await b.settle();
+  await b.tap("locBtn");
+  assert.equal(b.el("locText").textContent, "Your last spot");
+  assert.equal(b.screen().status, "Location is off, so this is your last spot. Tap the place name to try again.");   // it used to say "this is Downtown Edmonton"
+  assert.doesNotMatch(b.el("locBtn").title, /Downtown Edmonton/);
+  const fresh = open({ ...edmonton, location: "prompt", position: "denied", fetch: serve(file()) });   // nothing saved: it really is downtown
+  await fresh.settle();
+  await fresh.tap("locBtn");
+  assert.equal(fresh.screen().status, "Location is off, so this is Downtown Edmonton. Tap the place name to try again.");
+});
+
 // ---------- the city in the address ----------
 test("a copied link carries its city, in Edmonton too", async () => {
   const b = open({ ...edmonton, fetch: serve(file()) });

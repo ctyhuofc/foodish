@@ -281,7 +281,7 @@
     // Some browsers let the "allow location?" question be closed without an answer and then never call back
     // (their timeout only starts once allowed). Fall back after 20 s; a position that arrives later still counts.
     let settled = false;
-    const fail = () => { if (settled) return; settled = true; setFallbackLocation(quiet ? null : `Location is off, so this is ${city().label}. Tap the place name to try again.`); };
+    const fail = () => { if (settled) return; settled = true; setFallbackLocation(quiet ? null : (place) => `Location is off, so this is ${place}. Tap the place name to try again.`); };
     const timer = setTimeout(fail, 20000);
     navigator.geolocation.getCurrentPosition(
       (p) => { settled = true; clearTimeout(timer); applyPosition({ lat: p.coords.latitude, lng: p.coords.longitude }); },
@@ -289,10 +289,13 @@
       { enableHighAccuracy: false, timeout: 10000, maximumAge: 5 * 60 * 1000 }
     );
   }
+  // A note may be a sentence with the place left open: only here is it known which spot is used, and the note
+  // must name that one (it used to say "this is Downtown Edmonton" while measuring from the last spot).
   function setFallbackLocation(note) {
     const last = store.get("lastLoc", null);
-    if (last && km(last, cityCentre()) <= NEAR_KM) setLocation(LOC.LAST_KNOWN, last, note);
-    else setLocation(LOC.DEFAULT, null, note);
+    const say = (place) => (typeof note === "function" ? note(place) : note);
+    if (last && km(last, cityCentre()) <= NEAR_KM) setLocation(LOC.LAST_KNOWN, last, say("your last spot"));
+    else setLocation(LOC.DEFAULT, null, say(city().label));
   }
   function relocate() { if (state.gps) applyPosition(state.gps); else setFallbackLocation(); }
 
