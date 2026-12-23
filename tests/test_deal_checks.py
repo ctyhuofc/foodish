@@ -45,6 +45,9 @@ class NamesOnPage(unittest.TestCase):
         self.assertTrue(scrape.names_on_page("Von's Steakhouse & Raw Bar", "von\u2019s steakhouse & raw bar, edmonton"))
         self.assertTrue(scrape.names_on_page("Von's Steakhouse & Raw Bar", "von's steakhouse & raw bar, edmonton"))
         self.assertTrue(scrape.names_on_page("Yitz\u2019s Deli", "yitz\u2019s, toronto's deli since 1972"))  # curly on the list too
+        # a list name with a curly apostrophe inside a longer word, on a page that spells it the same way
+        self.assertTrue(scrape.names_on_page("L\u2019Abattoir", "welcome to l\u2019abattoir in gastown, vancouver"))
+        self.assertTrue(scrape.names_on_page("O\u2019Neill\u2019s Pub", "o\u2019neill\u2019s pub, toronto"))
 
     def test_overture_site_needs_place_and_name(self):
         b = [{"website_source": "overture", "name": "California Pizza Kitchen", "address": "10180 101 Street"}]
