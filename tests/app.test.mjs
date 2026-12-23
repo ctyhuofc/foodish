@@ -245,6 +245,13 @@ test("shortly before sunset the NOW label sits on the left of its line, clear of
   const [style, words] = await marks("2026-12-23T22:40:00Z");                                                   // 4:40 pm: sunset is at about 5:17, and Daylight ends at about 4:47
   assert.equal(words, "4:40 NOW");
   assert.match(style, /^right:calc\(44\.4\d*% \+ 6px\)$/);   // it used to be left:calc(55.55% + 6px), which printed "4:40 NOW" on top of "SUNSET 5:17"
+
+  // 5:00 pm: still before sunset, but the look is now Blue Hour, where the SUNSET label is hidden (site/styles.css),
+  // so there is nothing to keep clear of and the NOW label stays on the right of its line.
+  const dusk = open({ ...edmonton, now: Date.parse("2026-12-23T23:00:00Z"), desktop: true, fetch: serve(data) });
+  await dusk.settle();
+  assert.equal(dusk.state.look, "night");
+  assert.deepEqual(dusk.el("timetable").innerHTML.match(/class="flag" style="([^"]*)">([^<]*)</).slice(1), ["left:calc(12.5% + 6px)", "5:00 NOW"]);
 });
 
 test("a deal 'until midnight' with no start is on in the evening, with the time left counted to midnight", async () => {
