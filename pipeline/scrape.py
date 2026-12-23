@@ -1036,7 +1036,11 @@ def clean_deal(d, site_url, page_text=None, today=None):
         return None
     if vu and vf and vf > vu:
         vf = None
-    description = (d.get("description") or "").strip()[:240] or None
+    description = (d.get("description") or "").strip() or None
+    if description and len(description) > 240:
+        # too long to show: stop at the end of a word and say so with "…" (still 240 at most). It used to be cut
+        # wherever character 240 fell, and was published ending "as the roast can s".
+        description = re.sub(r"\s+\S*$", "", description[:239]) + "…"
     price = (d.get("price") or "").strip()[:12] or None
     price_unit = (d.get("price_unit") or "").strip()[:20] or None
     if names_a_link(f"{title}\n{description or ''}\n{price or ''}\n{price_unit or ''}", site_url):

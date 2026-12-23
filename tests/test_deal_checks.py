@@ -102,6 +102,17 @@ class CleanDeal(unittest.TestCase):
         self.assertEqual(d["valid_from"], "2099-11-30")
         self.assertIsNone(self.keep(ai(valid_from="next week"))["valid_from"])
 
+    def test_a_long_description_is_cut_at_a_whole_word_not_mid_word(self):
+        # The Irish Heather's Sunday Roast was published ending "...as the roast can s"
+        long = ("A proper Sunday roast with all the trimmings, " * 5).strip() + " Reservations recommended, as the roast can sell out."
+        self.assertGreater(len(long), 240)
+        out = self.keep(ai(description=long))["description"]
+        self.assertLessEqual(len(out), 240)
+        self.assertTrue(out.endswith("\u2026"), out)
+        self.assertIn(out[:-1] + " ", long)  # what is left stops at the end of a word of the original
+        self.assertEqual(self.keep(ai(description="Dine-in only."))["description"], "Dine-in only.")  # a short one is untouched
+        self.assertEqual(len(self.keep(ai(description="x" * 240))["description"]), 240)                # so is one that just fits
+
     def test_without_page_text_only_the_basic_checks_run(self):
         self.assertIsNotNone(scrape.clean_deal(ai(quote=None, price="$99"), "https://wingplace.ca"))
 
