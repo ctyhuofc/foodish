@@ -9,7 +9,7 @@ This writes simple, fast pages from each city's deals file (cities.json lists th
   site/vancouver/deals/…           the same for Vancouver (and site/toronto/deals/… for Toronto)
   site/sitemap.xml, site/robots.txt
 
-Each page links back into the app (e.g. /?cat=wings or /?city=vancouver&day=3) so visitors land on the live map.
+Each page links back into the app (e.g. /?city=edmonton&cat=wings or /?city=vancouver&day=3) so visitors land on the live map.
 No extra packages needed.  Run:  python pipeline/pages.py
 """
 from __future__ import annotations
