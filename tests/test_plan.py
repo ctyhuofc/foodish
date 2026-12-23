@@ -96,6 +96,42 @@ class Guards(unittest.TestCase):
             p = plan.decide("schedule", "5 9 * * 0", deals_age_hours=age)
             self.assertEqual((p.discover, p.scrape, p.notify), (True, True, False), age)
 
+    def test_a_schedule_github_starts_the_next_night_does_not_read_every_site_again(self):
+        # 16 Dec 2026: GitHub started the 15 Dec 4:17 am schedule at 04:44 UTC, 18.5 h late. The 4 am trigger had
+        # refreshed that morning, so the deals were made since the last 10:00 UTC: nothing to do.
+        for cron in ("17 10 * * *", "47 11 * * *", "23 13 * * *", "5 9 * * 0"):
+            self.assertFalse(plan.decide("schedule", cron, deals_age_hours=18.6, hours_since_4am=18.7).scrape, cron)
+            # deals from before the last 4 am (the trigger missed it) are still refreshed, however late the run
+            self.assertTrue(plan.decide("schedule", cron, deals_age_hours=22, hours_since_4am=17).scrape, cron)
+            # a run on time with deals that old: yesterday's refresh is the newest, so it reads
+            self.assertTrue(plan.decide("schedule", cron, deals_age_hours=18.6, hours_since_4am=0.3).scrape, cron)
+
+    def test_the_plan_works_out_the_hours_since_4am_from_the_clock(self):
+        import datetime as dt
+        import json
+        import tempfile
+        from unittest import mock
+        import cities
+        now = dt.datetime(2026, 12, 16, 4, 44, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = cities.get("edmonton")
+            city = cities.City(**{**base.__dict__, "id": "_t", "data_dir": tmp})
+            city.deals.parent.mkdir(parents=True, exist_ok=True)
+            city.deals.write_text(json.dumps({"generated_at": "2026-12-15T10:07:00+00:00"}))
+            city.restaurants.write_text(json.dumps([{"name": "x"}]))
+            out = Path(tmp) / "out"
+
+            class Clock(dt.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return now.astimezone(tz) if tz else now
+            with mock.patch.object(plan.cities, "all_cities", lambda: [city]), \
+                    mock.patch.object(plan.dt, "datetime", Clock), \
+                    mock.patch.dict(plan.os.environ, {"GITHUB_OUTPUT": str(out)}), \
+                    mock.patch("builtins.print"):
+                self.assertEqual(plan.main(["--event", "schedule", "--schedule", "17 10 * * *"], now=now), 0)
+            self.assertIn("scrape=false\n", out.read_text())
+
     def test_4am_trigger_is_a_manual_scrape(self):
         p = plan.decide("workflow_dispatch", task="scrape", deals_age_hours=24)
         self.assertEqual((p.discover, p.scrape, p.notify), (False, True, False))

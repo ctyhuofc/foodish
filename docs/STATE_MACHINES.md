@@ -207,17 +207,17 @@ dropped when publishing; they used to linger until the website changed.
 ## 3. Run plan
 
 `pipeline/plan.py` turns *(event, cron, manual task, is the restaurant list empty, how old are the
-deals, when did alerts last go out, how late did GitHub start this run)* into three yes/no jobs: `discover`, `scrape`, `notify`. Workflow steps only read
+deals, how long since 4:00 am, when did alerts last go out, how late did GitHub start this run)* into three yes/no jobs: `discover`, `scrape`, `notify`. Workflow steps only read
 `steps.plan.outputs.*`; no cron strings are repeated in `if:` lines.
 
 | Trigger | discover | scrape | notify |
 |---|---|---|---|
 | Manual `scrape` from the exact 4 am trigger (`worker/cron`) | if list empty | yes | no |
-| `17 10 * * *` daily (4:17 am) | if list empty | yes, unless refreshed in the last 12 h (the 4 am trigger ran; GitHub starts this schedule hours late) | no |
-| `47 11 * * *`, `23 13 * * *` backups | if list empty | only if deals are 12 h+ old | no |
+| `17 10 * * *` daily (4:17 am) | if list empty | yes, unless refreshed in the last 12 h or since the last 4:00 am (10:00 UTC) (the 4 am trigger ran; GitHub starts this schedule hours late, sometimes the next night) | no |
+| `47 11 * * *`, `23 13 * * *` backups | if list empty | only if deals are 12 h+ old and from before the last 4:00 am (10:00 UTC) | no |
 | Manual `notify` from the exact 3:45 pm trigger (`worker/cron`) | no | no | yes |
 | `15 22 * * *` alerts backup (4:15 pm) | if list empty | no | only if no alerts went out in the last 12 h **and** GitHub started it at most 3.5 h late |
-| `5 9 * * 0` weekly (Sun 3:05 am) | yes | yes, unless refreshed in the last 12 h (GitHub starts it hours after the 4 am read; newly found restaurants are read at the next 4 am run) | no |
+| `5 9 * * 0` weekly (Sun 3:05 am) | yes | yes, unless refreshed in the last 12 h or since the last 4:00 am (10:00 UTC) (GitHub starts it hours after the 4 am read; newly found restaurants are read at the next 4 am run) | no |
 | Manual `all` | yes | yes | yes |
 | Manual `discover` / `scrape` / `notify` / `pages` | that job only (`scrape` also discovers if the list is empty) | | |
 
