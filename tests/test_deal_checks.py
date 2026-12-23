@@ -5,6 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pipeline"))
 import cities  # noqa: E402
+import deal_state as ds  # noqa: E402
+import llm  # noqa: E402
 import scrape  # noqa: E402
 
 
@@ -101,6 +103,19 @@ class CleanDeal(unittest.TestCase):
         d = self.keep(ai(title="Festive menu", price=None, quote="Festive menu starting November 30", valid_from="2099-11-30"))
         self.assertEqual(d["valid_from"], "2099-11-30")
         self.assertIsNone(self.keep(ai(valid_from="next week"))["valid_from"])
+
+    def test_a_deal_for_one_date_only_is_asked_for_and_kept_as_that_date(self):
+        # A New Year's Eve dinner came back from the AI as "Thursdays, until 31 Dec" (no start date), so it was
+        # listed on Christmas Eve and on every Thursday before it. The AI is now told to give both dates...
+        prompt = llm.PROMPT.format(today="t", name="n", url="u", text="x", city="c", region="r", categories=", ".join(llm.CATEGORIES))
+        rules = " ".join(prompt.split("Return ONLY JSON")[0].split())
+        self.assertRegex(rules, r"one date only .*set valid_from and valid_until both to that date")
+        self.assertRegex(prompt, r'"valid_from": "[^"\n]*one date only')
+        # ...and a deal that comes back that way is kept as it is, and waits for its night.
+        d = self.keep(ai(days=["Thu"], valid_from="2099-12-31", valid_until="2099-12-31"))  # a Thursday
+        self.assertEqual((d["days"], d["valid_from"], d["valid_until"]), ([4], "2099-12-31", "2099-12-31"))
+        self.assertEqual(ds.deal_state(d, ds.moment_from_local("2099-12-24T18:00")), ds.UPCOMING)  # the Thursday before
+        self.assertEqual(ds.deal_state(d, ds.moment_from_local("2099-12-31T18:00")), ds.ALL_DAY)
 
     def test_a_long_description_is_cut_at_a_whole_word_not_mid_word(self):
         # The Irish Heather's Sunday Roast was published ending "...as the roast can s"
