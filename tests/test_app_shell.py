@@ -34,5 +34,18 @@ class AppShell(unittest.TestCase):
         self.assertLess(scripts.index("app-state.js"), scripts.index("app.js"))
 
 
+class AppLooks(unittest.TestCase):
+    def test_show_buttons_are_styled_wherever_they_sit(self):
+        # app.js draws its "show the rest" buttons with two classes, in five places. When the only rule for
+        # one of them was tied to a single section (".allday .show-all"), the others showed up as the
+        # browser's own grey button: on another day's list, on "later today" and on "only what's on now".
+        used = set(re.findall(r'<button type="button" class="(show-[a-z]+)"', (SITE / "app.js").read_text()))
+        self.assertEqual(used, {"show-all", "show-more"})
+        rules = re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", (SITE / "styles.css").read_text(), flags=re.S))
+        for cls in sorted(used):
+            own = [body for sel, body in rules if f".{cls}" in [s.strip() for s in sel.split(",")] and "border:" in body]
+            self.assertTrue(own, f".{cls} needs a style of its own, not one limited to a single section")
+
+
 if __name__ == "__main__":
     unittest.main()

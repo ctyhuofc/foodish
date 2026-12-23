@@ -83,8 +83,12 @@ svg path, svg circle, svg ellipse { fill: none; stroke: currentColor; stroke-wid
 
 /* ---------- hero ---------- */
 .hero { padding: 14px var(--gutter) 0; }
-.kicker { margin: 0; font-size: 13px; font-weight: 500; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
-.loc-btn { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; text-decoration: underline dashed; text-underline-offset: 4px; }
+/* The time and the place share a line, with a dot between them. On a narrow phone the place drops to a line of
+   its own; the dot belongs to the place and sits just outside its left edge, where the line's edge cuts it off,
+   so no dot is left hanging at the end of the first line. (The cut leaves room for the button's focus ring.) */
+.kicker { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 1.02em; clip-path: inset(-5px -5px -5px -4px); margin: 0; font-size: 13px; font-weight: 500; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
+.loc-btn::before { content: "\00B7"; position: absolute; left: -.69em; transform: translateY(1.5px); }
+.loc-btn { position: relative; display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; text-decoration: underline dashed; text-underline-offset: 4px; }
 .count-row { display: flex; align-items: flex-end; gap: 14px; margin-top: 4px; }
 .count { font-family: var(--f-num); font-weight: 800; font-size: 120px; line-height: .8; color: var(--count); letter-spacing: -.01em; }
 .count-words { margin: 0 0 4px; font-size: 20px; font-weight: 500; line-height: 1.2; }
@@ -250,8 +254,14 @@ html[data-look="day"] .lamp .shade { fill: var(--lamp); }
 .arow .what { font-size: 15px; font-weight: 500; line-height: 1.25; }
 .arow .where { font-size: 13px; line-height: 1.3; color: var(--allday-sub); }
 .arow .d { flex: 0 0 auto; font-family: var(--f-num); font-weight: 600; font-size: 16px; letter-spacing: .04em; }
-.show-more { margin: 16px var(--gutter) 0; min-height: 48px; padding: 0 18px; border: 1.5px solid var(--text); background: transparent; font-weight: 700; font-size: 15px; }
-.allday .show-all { margin-top: 16px; min-height: 48px; padding: 0 18px; border: 1.5px solid currentColor; background: transparent; font-weight: 700; font-size: 15px; }
+/* Every "show the rest" button looks the same. .show-all is used in four places (all day, later today, another
+   day's list, "only what's on now"); only the all-day one had a style, so the others fell back to the browser's
+   own grey button. */
+.show-more, .show-all { margin: 16px var(--gutter) 0; min-height: 48px; padding: 0 18px; border: 1.5px solid var(--text); background: transparent; font-weight: 700; font-size: 15px; }
+.show-all { padding: 8px 18px; }   /* the longer labels run to two lines on a phone; one line is still 48px tall */
+.later .show-all, .allday .show-all { margin: 16px 0 0; }   /* these two sections already keep the page's side gap */
+.later .show-all { align-self: flex-start; }
+.allday .show-all { padding: 0 18px; border-color: currentColor; }
 
 
 /* ---------- another day / coming up ---------- */
