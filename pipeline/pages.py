@@ -120,8 +120,9 @@ def deal_card(d: dict, by_id: dict, city: cities.City) -> str:
     src = web_link(d.get("source_url")) or (web_link(places[0].get("website")) if places else None)
     link = f' · <a href="{esc(src)}" rel="nofollow noopener">restaurant site</a>' if src else ""
     desc = f"<p>{esc(d['description'])}</p>" if d.get("description") else ""
+    at = f" · {esc(where)}" if where else ""  # many places have no address on file: the name alone, no stray dot
     return (f'<li class="card"><div class="card-top"><h3>{esc(d.get("title"))}</h3>{price}</div>'
-            f'<p class="who"><strong>{esc(who)}</strong> · {esc(where)}</p>{desc}'
+            f'<p class="who"><strong>{esc(who)}</strong>{at}</p>{desc}'
             f'<p class="when">{esc(when(d))}{link}</p></li>')
 
 

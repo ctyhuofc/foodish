@@ -255,7 +255,8 @@ class GeneratedPages(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def build(self, deals):
-        rest = [{"id": "r1", "name": "Wing Place", "address": "1 Main St", "website": "https://wingplace.ca"}]
+        rest = [{"id": "r1", "name": "Wing Place", "address": "1 Main St", "website": "https://wingplace.ca"},
+                {"id": "r2", "name": "Noodle House", "address": ""}]
         base = {"days": [0, 1, 2, 3, 4, 5, 6], "restaurant_ids": ["r1"]}
         (self.tmp / "deals.json").write_text(json.dumps({"generated_at": "2026-11-16T10:00:00+00:00", "restaurants": rest,
                                                          "deals": [{**base, **d} for d in deals]}))
@@ -305,6 +306,12 @@ class GeneratedPages(unittest.TestCase):
             self.assertIn("1 deals on", out[f"{day}.html"], day)  # the heading counts what the page lists
         self.assertIn("Friday <span>(2)</span>", out["index.html"])  # and so do the "By day" links
         self.assertIn("Monday <span>(1)</span>", out["index.html"])
+
+    def test_a_place_with_no_address_gets_no_stray_dot(self):
+        out = self.build([{"title": "Pho special", "restaurant_ids": ["r2"]}, {"title": "Wing night"}])
+        self.assertIn('<p class="who"><strong>Noodle House</strong></p>', out["monday.html"])
+        self.assertIn('<p class="who"><strong>Wing Place</strong> · 1 Main St</p>', out["monday.html"])
+
 
 
 if __name__ == "__main__":
