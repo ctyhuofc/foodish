@@ -136,6 +136,21 @@
     return kept;  // "failed": nothing changes
   }
 
+  // The daily heads-up is sent from the alerts service's copy of the sign-up, so the app notes on the phone
+  // what the service last accepted (the browser's notification address and the rounded spot) and posts the
+  // sign-up again, quietly, when that note is out of date: nothing noted or another address (the browser made
+  // a new sign-up, or the last post never got through), or the phone has given a precise location more than
+  // REPOST_KM from the noted spot (alerts switched on downtown before location was shared stayed downtown).
+  // posted: the note, or null. endpoint: the browser's address now (null = it has none). movedKm: how far a
+  // precise fix is from the noted spot; leave it out when the app is only guessing where the visitor is.
+  // The city and the distance on screen are left out on purpose: looking at Toronto or tapping "1 km" is not
+  // a request to move the alerts.
+  const REPOST_KM = 1;
+  function signUpStale(posted, endpoint, movedKm) {
+    if (!posted || !endpoint || posted.endpoint !== endpoint) return true;
+    return movedKm != null && movedKm > REPOST_KM;
+  }
+
   // ---------- counting visits (GoatCounter) ----------
   // GoatCounter would send the whole address, search included (?q=tacos). We send the page's path only.
   function visitData(data, pathname) {
@@ -189,5 +204,5 @@
   }
 
   return { safeUrl, parseLink, buildLink, linkNote, cityFromLink, historyStep, normalizeDay, STATUS, statusLine, alertsState, alertsMessage, BLOCKED_TEXT,
-    nearbyAlert, wantedKind, usableData, usableDeal, usableRestaurant, nextUnsubscribes, visitData, SUBMIT, submitView };
+    nearbyAlert, wantedKind, usableData, usableDeal, usableRestaurant, nextUnsubscribes, signUpStale, visitData, SUBMIT, submitView };
 });
