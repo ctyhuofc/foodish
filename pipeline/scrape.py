@@ -240,13 +240,17 @@ def download(url, limit, want=lambda r: True, deadline=FETCH_SECONDS, clock=time
     is opened (check_address), and `robots(url)` (from get(): None, or why not) is asked about each new one."""
     start = clock()
     lookup = lookup or (_lookup if opener is None else None)
+    # Cookies a site sets while sending us on, for this one download only. Some sites answer a first visit with
+    # "here is a cookie, now load the page again"; without it sent back they go round until "too many redirects".
+    cookies = requests.cookies.RequestsCookieJar()
     for hop in range(MAX_REDIRECTS + 1):
         check_address(url, lookup)
         if hop and robots and robots(url):
             raise FetchStopped(robots(url))
         if clock() - start > deadline:
             raise FetchStopped(TOO_SLOW)
-        r = (opener or requests.get)(url, headers=HEADERS, timeout=TIMEOUTS, stream=True, allow_redirects=False)
+        r = (opener or requests.get)(url, headers=HEADERS, timeout=TIMEOUTS, stream=True, allow_redirects=False,
+                                     cookies=cookies)
         peer = connected_to(r)
         if peer and not public_ip(peer):
             # The name was checked above, but it is looked up a second time to connect, and a hostile name
@@ -255,6 +259,7 @@ def download(url, limit, want=lambda r: True, deadline=FETCH_SECONDS, clock=time
             r.close()
             raise FetchStopped(ADDRESS_NOT_ALLOWED)
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+            cookies.update(getattr(r, "cookies", None) or {})  # (a test's stand-in answer may carry none)
             r.close()
             url = urljoin(url, r.headers["location"])
             continue

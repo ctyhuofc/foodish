@@ -185,6 +185,7 @@ before the deals file is built, so a failure while publishing can't throw away p
 such a page's read status is `too slow` or `too large`. No more pages of a site are opened after 90 s on it.
 Only public web addresses are opened: a link or redirect to a private or local address (127.0.0.1, 10.x, 169.254.169.254, `localhost`)
 is `address not allowed`; redirects are followed one at a time, at most 5 (`too many redirects`), each checked and its robots.txt asked.
+A cookie a site sets while redirecting is sent back on the next step, as a browser does, and forgotten when that download ends.
 A local address in disguise counts too (`2130706433` and `0x7f.1` both mean 127.0.0.1: `numeric_host()`), and after
 connecting, the address the answer really came from is checked again, because a name can be made to answer "public"
 when it is checked and "local" a moment later when it is used.

@@ -3,6 +3,7 @@ No network, no browser, no AI: addresses, responses and lookups are fakes."""
 import argparse
 import base64
 import hashlib
+import http.server
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -113,6 +115,32 @@ class Addresses(unittest.TestCase):
         self.assertEqual(body, b"<p>Wing Wednesday $5</p>")
         self.assertEqual(opened, ["http://pizza.example/", "https://pizza.example/", "https://www.pizza.example/"])
         self.assertEqual(asked, ["https://pizza.example/", "https://www.pizza.example/"])  # each new address's robots.txt
+
+    def test_a_cookie_set_on_a_redirect_is_sent_back_on_the_next_step(self):
+        # "Here is a cookie, now load the page again": an ordinary check that a browser passes. Each step used to
+        # start with no cookies, so the site sent the robot round until "too many redirects" (Nov 2026).
+        class Site(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b"<p>Wing Wednesday $5</p>" if "visited=1" in (self.headers.get("Cookie") or "") else b""
+                self.send_response(200 if body else 302)
+                if not body:
+                    self.send_header("Set-Cookie", "visited=1; Path=/")
+                    self.send_header("Location", self.path)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Site)  # on this machine only, standing in for the site
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        local = f"http://127.0.0.1:{server.server_address[1]}"
+        opener = lambda url, **kw: requests.get(url.replace("http://pizza.example", local), **kw)  # noqa: E731
+        with mock.patch.object(scrape, "connected_to", lambda r: None):
+            r, body = scrape.download("http://pizza.example/", 1000, opener=opener, lookup=PUBLIC)
+        self.assertEqual(body, b"<p>Wing Wednesday $5</p>")
 
     def test_a_redirect_to_a_page_robots_txt_forbids_is_not_read(self):
         opener, opened = web({"https://pizza.example/": (302, "https://other.example/menu"),
