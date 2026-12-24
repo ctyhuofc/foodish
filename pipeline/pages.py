@@ -9,7 +9,7 @@ This writes simple, fast pages from each city's deals file (cities.json lists th
   site/vancouver/deals/…           the same for Vancouver (and site/toronto/deals/… for Toronto)
   site/sitemap.xml, site/robots.txt
 
-Each page links back into the app (e.g. /?cat=wings or /?city=vancouver&day=3) so visitors land on the live map.
+Each page links back into the app (e.g. /?city=edmonton&cat=wings or /?city=vancouver&day=3) so visitors land on the live map.
 No extra packages needed.  Run:  python pipeline/pages.py
 """
 from __future__ import annotations
@@ -85,8 +85,10 @@ def live(d: dict, today: str) -> bool:
 
 
 def app_link(city: cities.City, query: str = "") -> str:
-    """Link that opens the app in this city, e.g. /?cat=wings or /?city=vancouver&cat=wings."""
-    q = "&".join(x for x in (city.app_query, query) if x)
+    """Link that opens the app in this city, e.g. /?city=edmonton&cat=wings. A link with a filter always names
+    its city: in the app an address with no city means the visitor's last city, so the button on an Edmonton
+    wings page could open Vancouver's wings. The hub's plain button (no filter) stays as it was."""
+    q = "&".join(x for x in (f"city={city.id}" if query else city.app_query, query) if x)
     return "/?" + q if q else "/"
 
 
@@ -118,8 +120,9 @@ def deal_card(d: dict, by_id: dict, city: cities.City) -> str:
     src = web_link(d.get("source_url")) or (web_link(places[0].get("website")) if places else None)
     link = f' · <a href="{esc(src)}" rel="nofollow noopener">restaurant site</a>' if src else ""
     desc = f"<p>{esc(d['description'])}</p>" if d.get("description") else ""
+    at = f" · {esc(where)}" if where else ""  # many places have no address on file: the name alone, no stray dot
     return (f'<li class="card"><div class="card-top"><h3>{esc(d.get("title"))}</h3>{price}</div>'
-            f'<p class="who"><strong>{esc(who)}</strong> · {esc(where)}</p>{desc}'
+            f'<p class="who"><strong>{esc(who)}</strong>{at}</p>{desc}'
             f'<p class="when">{esc(when(d))}{link}</p></li>')
 
 
@@ -197,7 +200,8 @@ def build(city: cities.City, others: list[cities.City]) -> list[str]:
     """Write one city's pages; returns their paths (relative to the site) for the sitemap."""
     CITY, OUT, base = city.name, city.pages, city.pages_dir
     data = json.loads(city.deals.read_text())
-    today = ds.now_in(city.timezone).date
+    now = ds.now_in(city.timezone)
+    today = now.date
     by_id = {r["id"]: r for r in data.get("restaurants", [])}
     deals = [d for d in data.get("deals", []) if live(d, today) and any(i in by_id for i in d.get("restaurant_ids", []))]
     deals.sort(key=lambda d: (-len(d.get("restaurant_ids", [])), (d.get("title") or "").lower()))
@@ -206,7 +210,11 @@ def build(city: cities.City, others: list[cities.City]) -> list[str]:
     except Exception:  # noqa: BLE001
         updated = today
 
-    day_counts = {i: sum(1 for d in deals if ds.runs_on(d, i)) for i in range(7)}
+    # A day's page is about the coming one of that day (today counts), as the app's day view is: a deal whose
+    # last day is this Friday is not on Monday's page.
+    coming = [(dt.date.fromisoformat(today) + dt.timedelta(days=(i - now.day) % 7)).isoformat() for i in range(7)]
+    by_day = [[d for d in deals if ds.runs_on(d, i) and ds.is_live(d, coming[i])] for i in range(7)]
+    day_counts = {i: len(by_day[i]) for i in range(7)}
     cat_counts: dict[str, int] = {}
     for d in deals:
         for c in d.get("categories") or []:
@@ -229,7 +237,7 @@ def build(city: cities.City, others: list[cities.City]) -> list[str]:
         written.append(f"{base}/{name}")
 
     for i, day in enumerate(DAY_LONG):
-        items = [d for d in deals if ds.runs_on(d, i)]
+        items = by_day[i]
         write(f"{slug(day)}.html", f"{day} restaurant deals in {CITY}",
               f"{len(items)} restaurant deals on {day}s in {CITY}: happy hours, wing nights, drink specials and more, checked daily.",
               f"{len(items)} deals on {day}s, from restaurants' own websites.", app_link(city, f"day={i}"), items)
