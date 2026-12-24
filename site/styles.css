@@ -360,7 +360,8 @@ html[data-look="day"] .map .leaflet-tile-pane { filter: grayscale(1) sepia(.12) 
   .hero { display: flex; flex-wrap: wrap; gap: 32px 48px; align-items: flex-end; padding: 44px 32px 0; max-width: 1360px; }
   .hero-main { flex: 1 1 280px; }
   .count { font-size: 144px; }
-  .count-words { font-size: 24px; }
+  /* nowrap: the words are two lines by their own line break; squeezed beside a big number and the sun badge they broke into four */
+  .count-words { font-size: 24px; white-space: nowrap; }
   html[data-look="day"] .sun-badge { display: inline-block !important; width: 44px; height: 44px; margin-bottom: 8px; border-radius: 50%; background: var(--lamp); box-shadow: 0 0 0 2px var(--ink); }
   html[data-look="night"] .sun-badge { display: none !important; }
   .timetable { display: block !important; flex: 999 1 640px; min-width: 0; }

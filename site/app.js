@@ -281,7 +281,7 @@
     // Some browsers let the "allow location?" question be closed without an answer and then never call back
     // (their timeout only starts once allowed). Fall back after 20 s; a position that arrives later still counts.
     let settled = false;
-    const fail = () => { if (settled) return; settled = true; setFallbackLocation(quiet ? null : `Location is off, so this is ${city().label}. Tap the place name to try again.`); };
+    const fail = () => { if (settled) return; settled = true; setFallbackLocation(quiet ? null : (place) => `Location is off, so this is ${place}. Tap the place name to try again.`); };
     const timer = setTimeout(fail, 20000);
     navigator.geolocation.getCurrentPosition(
       (p) => { settled = true; clearTimeout(timer); applyPosition({ lat: p.coords.latitude, lng: p.coords.longitude }); },
@@ -289,10 +289,13 @@
       { enableHighAccuracy: false, timeout: 10000, maximumAge: 5 * 60 * 1000 }
     );
   }
+  // A note may be a sentence with the place left open: only here is it known which spot is used, and the note
+  // must name that one (it used to say "this is Downtown Edmonton" while measuring from the last spot).
   function setFallbackLocation(note) {
     const last = store.get("lastLoc", null);
-    if (last && km(last, cityCentre()) <= NEAR_KM) setLocation(LOC.LAST_KNOWN, last, note);
-    else setLocation(LOC.DEFAULT, null, note);
+    const say = (place) => (typeof note === "function" ? note(place) : note);
+    if (last && km(last, cityCentre()) <= NEAR_KM) setLocation(LOC.LAST_KNOWN, last, say("your last spot"));
+    else setLocation(LOC.DEFAULT, null, say(city().label));
   }
   function relocate() { if (state.gps) applyPosition(state.gps); else setFallbackLocation(); }
 
@@ -445,8 +448,11 @@
     return out;
   }
   // The search test: the lowercased query appears in the deal's title, description, categories or place names.
+  // Apostrophes are ignored on both sides: iPhones type the curly one, most names are stored with the straight
+  // one and a few with the curly, so "domino’s", "domino's" and "dominos" must all find Domino's.
   function matchesSearch(d, names, q) {
-    return `${d.title} ${d.description || ""} ${(d.categories || []).join(" ")} ${names.join(" ")}`.toLowerCase().includes(q);
+    const plain = (t) => t.replace(/['’‘]/g, "");
+    return plain(`${d.title} ${d.description || ""} ${(d.categories || []).join(" ")} ${names.join(" ")}`.toLowerCase()).includes(plain(q));
   }
   // Group deals by the place they're nearest at.
   function byPlace(items) {
@@ -791,20 +797,30 @@
     }
     if (today && now.mins > to) { from = Math.floor(now.mins / 60) * 60 - 120; to = from + 480; }
     const span = to - from, pos = (m) => Math.min(100, Math.max(0, ((m - from) / span) * 100));
-    const places = byPlace(sel).map((p) => {
+    // Where a deal's bar starts and ends, in minutes on the shown day's clock (the end may pass 1440).
+    const barOf = (i) => {
+      const s0 = DS.startOf(i.d) ?? 0, e0 = DS.toMins(i.d.end);
+      // Still on from last night (10 pm to 2 am, and it's 1:30 am): it began yesterday, so the bar runs from the
+      // left edge to 2 am, the way endsAt() reads it. On today's clock it would sit a whole day to the right.
+      const tail = today && i.status === ST.ON_NOW && e0 != null && e0 <= s0 && now.mins < e0;
+      return { s: tail ? s0 - 1440 : s0, e: e0 == null ? to : e0 <= s0 && !tail ? e0 + 1440 : e0, open: e0 == null };
+    };
+    // Another day keeps the fixed window (4 pm to midnight in Blue Hour), so deals wholly outside it are left out:
+    // breakfast and lunch start earliest, and used to fill the ten rows with empty slivers. The list has them all.
+    const inWindow = (i) => { const b = barOf(i); return b.s < to && b.e > from; };
+    const places = byPlace(today ? sel : sel.filter(inWindow)).map((p) => {
       const on = p.items.some((i) => i.status === ST.ON_NOW);
       const s = Math.min(...p.items.map((i) => DS.startOf(i.d) ?? from));
       return { ...p, on, s };
     }).sort((a, b) => (b.on - a.on) || a.s - b.s || a.dist - b.dist).slice(0, 10);
-    if (!places.length) { el.innerHTML = `<p class="tt-empty">${today ? "Nothing on now or later today" : "Nothing timed on this day"} within ${esc(radiusText(state.radius))}.</p>`; return; }
+    if (!places.length) { el.innerHTML = `<p class="tt-empty">${today ? "Nothing on now or later today" : `Nothing timed between ${shortAP(from)} and ${shortAP(to)} on this day`} within ${esc(radiusText(state.radius))}.</p>`; return; }
     let k = 0;
     const rows = places.map((p) => {
       const spans = new Map();
       for (const i of p.items) {
-        const s = DS.startOf(i.d) ?? 0, e0 = DS.toMins(i.d.end);
-        const e = e0 == null ? to : e0 <= s ? e0 + 1440 : e0;
+        const { s, e, open } = barOf(i);
         const key = s + "-" + e;
-        if (!spans.has(key)) spans.set(key, { s, e, items: [], open: e0 == null, on: i.status === ST.ON_NOW });
+        if (!spans.has(key)) spans.set(key, { s, e, items: [], open, on: i.status === ST.ON_NOW });
         spans.get(key).items.push(i);
       }
       const bars = [...spans.values()].map((b, idx, arr) => {
@@ -817,13 +833,25 @@
         const cls = !b.on ? " is-later" : (b.e - now.mins > 60 ? " glow" : "");
         return `<span class="tt-bar${cls}" style="left:${pos(b.s)}%;width:${Math.max(left, pos(b.e) - pos(b.s))}%;top:${top}px;height:${h}px;${arr.length > 1 ? "font-size:11px;" : ""}animation-delay:${(0.15 + k++ * 0.06).toFixed(2)}s">${esc(label)}${b.open ? " →" : ""}</span>`;
       }).join("");
-      return `<div class="tt-row${p.on ? "" : " is-later"}"><span class="nm">${esc(p.r.name)}</span><div class="tt-track">${bars}</div></div>`;
+      // A row is 30 px high, which holds two bars. A place with three or more deal times gets the height its bars
+      // need, or the extra bars hang over the next place's row and look like that place's deals.
+      const tall = spans.size > 2 ? ` style="height:${4 + spans.size * 14}px"` : "";
+      return `<div class="tt-row${p.on ? "" : " is-later"}"${tall}><span class="nm">${esc(p.r.name)}</span><div class="tt-track"${tall}>${bars}</div></div>`;
     }).join("");
     const ticks = [];
     for (let t = from; t <= to; t += 120) ticks.push(`<span style="left:${pos(t)}%">${t === from || t === to ? shortAP(t).toUpperCase() : clock(t).replace(":00", "")}</span>`);
     const sun = sunToday();
     const sunset = today && sun && sun.set > from && sun.set < to ? `<div class="sunset" style="left:${pos(sun.set)}%"></div><span class="sunset-flag" style="left:calc(${pos(sun.set)}% + 6px)">SUNSET ${clock(sun.set)}</span>` : "";
-    const needle = today && now.mins >= from ? `<div class="needle" style="left:${pos(now.mins)}%"></div><span class="flag" style="left:calc(${pos(now.mins)}% + 6px)">${clock(now.mins)} NOW</span>` : "";
+    // The NOW label sits just to the right of its line. Near the right-hand end of the track there is no room for it there
+    // (on a laptop "11:55 NOW" ran past the edge of the window and lost its last word), so it sits on the left instead.
+    // The SUNSET label always stays on the right: on the left it would be printed over the NOW label on summer evenings.
+    // In the last couple of hours before sunset the two lines are close, and "4:30 NOW" on the right of its line was
+    // printed on top of "SUNSET 5:17", so then too the NOW label sits on the left. "Close" is 17% of the track: the
+    // label is 63 px wide and the narrowest track a computer gets is about 390 px (a window near 1085 px wide), which is 16%.
+    // Only in the Daylight look: in Blue Hour the SUNSET label is hidden, so there is nothing to keep clear of.
+    const toSunset = day && sunset ?pos(sun.set) - pos(now.mins) : -1;
+    const nowAt = pos(now.mins) > 85 || (toSunset >= 0 && toSunset < 17) ? `right:calc(${100 - pos(now.mins)}% + 6px)` : `left:calc(${pos(now.mins)}% + 6px)`;
+    const needle = today && now.mins >= from ? `<div class="needle" style="left:${pos(now.mins)}%"></div><span class="flag" style="${nowAt}">${clock(now.mins)} NOW</span>` : "";
     el.innerHTML = `<div class="tt-rows" role="img" aria-label="Timetable of ${places.length} places from ${shortAP(from)} to ${shortAP(to)}">${rows}<div class="tt-marks" aria-hidden="true">${needle}${sunset}</div></div><div class="tt-axis" aria-hidden="true">${ticks.join("")}</div>`;
   }
 
@@ -1319,6 +1347,12 @@
     if (store.get("nearbyWatch", false)) startWatch();
     syncAlertsBadge();
     registerSW().then(reconcilePush);
+    // A first visit asks for its deals before the service worker exists, so the worker never sees that download and
+    // has nothing to show if the next open is offline. The same after an app update: the new worker throws away what
+    // the old one saved, deals included. When a worker takes charge of this page, ask for the shown city's file once
+    // more so it keeps a copy. Not load(): nothing on screen should flash or be redrawn.
+    if ("serviceWorker" in navigator)
+      navigator.serviceWorker.addEventListener("controllerchange", () => { fetch(city().dataUrl).catch(() => {}); }, { once: true });
     retryUnsubscribes();
     if (!countVisit()) document.querySelector("script[data-goatcounter]")?.addEventListener("load", countVisit, { once: true });
     window.addEventListener("online", () => { if (state.load === LOAD.ERROR) load(); });
@@ -1327,7 +1361,10 @@
       syncAlertsBadge();
       applyLook();
       const g = state.data && Date.parse(state.data.generated_at);
-      if (state.load === LOAD.ERROR || (g && Date.now() - g > REFRESH_AFTER_H * 36e5)) load(); else render();
+      // Ask for newer deals when these are old, and redraw for the time it is now either way: on a slow or stalled
+      // connection the page otherwise kept yesterday evening's clock and "on now" list until the answer came.
+      if (state.load === LOAD.ERROR || (g && Date.now() - g > REFRESH_AFTER_H * 36e5)) load();
+      render();
     });
     if (navigator.permissions?.query) {
       // Location already allowed: draw from the last spot straight away, then move when the fix arrives

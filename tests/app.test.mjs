@@ -122,6 +122,138 @@ test("a deal whose days can't be read is shown on no day, not on every day", asy
   }
 });
 
+// ---------- search ----------
+test("a restaurant with an apostrophe in its name is found whichever apostrophe the keyboard types, or none", async () => {
+  const data = file([deal("s1", "Two for one pizza", "r5", { start: "16:00", end: "20:00" }), deal("s2", "Slice and a pop", "r6", { start: "16:00", end: "20:00" })],
+    [place("r5", "Domino's", 200), place("r6", "Nitza\u2019s Pizza", 300)]);   // most names are stored with ' and a few with the curly \u2019
+  const b = open({ ...edmonton, fetch: serve(data) });
+  await b.settle();
+  const search = async (q) => { b.el("search").oninput({ target: Object.assign(b.el("search"), { value: q }) }); await b.settle(); return b.screen(); };
+  for (const q of ["domino's", "domino\u2019s", "Domino\u2019s", "dominos"]) {   // a plain keyboard, an iPhone (twice), and no apostrophe at all
+    const s = await search(q);
+    assert.equal(s.count, "1", q);                           // the curly one and "dominos" used to find nothing
+    assert.match(s.list, /Two for one pizza/, q);
+  }
+  for (const q of ["nitza's", "nitza\u2019s", "nitzas"]) assert.match((await search(q)).list, /Slice and a pop/, q);
+  assert.equal((await search("domino\u2019s")).count, "1");
+  assert.equal(b.el("search").value, "domino\u2019s");      // what was typed stays as typed
+  assert.equal((await search("zzz's")).count, "0");
+});
+
+// ---------- the timetable on a wide screen ----------
+// Each place's bars as the timetable draws them: [{ left, width }] in percent of the track.
+const barsOf = (b, name) => {
+  const row = b.el("timetable").innerHTML.split(/<div class="tt-row(?=[ "])/).slice(1).find((r) => r.includes(`class="nm">${name}<`));
+  return row ? [...row.matchAll(/class="tt-bar[^"]*" style="left:([\d.]+)%;width:([\d.]+)%/g)].map((m) => ({ left: +m[1], width: +m[2] })) : null;
+};
+
+test("after midnight, a deal still on from last night is drawn from the left edge to its end", async () => {
+  const data = file();
+  data.deals = [deal("n1", "Late night wings", "r1", { days: [2], start: "22:00", end: "02:00" })];   // Tuesday 10 pm to 2 am
+  const b = open({ ...edmonton, now: Date.parse("2026-11-18T07:30:00Z"), desktop: true, fetch: serve(data) });   // Wednesday 1:30 am
+  await b.settle();
+  assert.equal(b.screen().count, "1");
+  assert.match(b.screen().list, /Until 2:00 am/);
+  assert.match(b.el("timetable").innerHTML, /from 1 am to 9 am/);
+  assert.deepEqual(barsOf(b, "The Pint"), [{ left: 0, width: 12.5 }]);   // 1 am to 2 am of eight hours; it used to be a sliver at the far right edge
+});
+
+test("another day's evening timetable leaves out deals that are over before it starts", async () => {
+  const data = file();
+  data.deals = [
+    deal("t1", "Early bird breakfast", "r1", { start: "07:00", end: "10:00" }),
+    deal("t2", "Evening wings", "r2", { start: "17:00", end: "20:00" }),
+    deal("t3", "Lunch combo", "r3", { start: "11:00", end: "14:00" }),
+    deal("t4", "Pizza night", "r3", { start: "18:00", end: "22:00" }),
+  ];
+  const b = open({ ...edmonton, url: "/?look=night", desktop: true, fetch: serve(data) });   // Tuesday 5:30 pm, Blue Hour
+  await b.settle();
+  await b.pick("daysDesk", { day: "3" });                    // the visitor picks Wednesday
+  assert.match(b.el("timetable").innerHTML, /from 4 pm to 12 am/);
+  assert.equal(barsOf(b, "The Pint"), null);                 // breakfast only: it used to take a row with an empty sliver at the left edge
+  assert.deepEqual(barsOf(b, "Wing Shack"), [{ left: 12.5, width: 37.5 }]);
+  assert.deepEqual(barsOf(b, "Boston Pizza"), [{ left: 25, width: 50 }]);   // its lunch deal isn't a second, empty bar
+  assert.match(b.screen().list, /Early bird breakfast/);     // the list below still has the whole day
+});
+
+test("another day with deals only outside the timetable's hours: the note names the hours, it doesn't say nothing is timed", async () => {
+  const data = file();
+  data.deals = [deal("t1", "Early bird breakfast", "r1", { start: "07:00", end: "10:00" })];
+  const b = open({ ...edmonton, url: "/?look=night", desktop: true, fetch: serve(data) });   // Tuesday 5:30 pm, Blue Hour
+  await b.settle();
+  await b.pick("daysDesk", { day: "3" });                    // the visitor picks Wednesday
+  assert.match(b.screen().list, /Early bird breakfast/);     // the day does have a timed deal, in the list
+  assert.equal(b.el("timetable").innerHTML.replace(/<[^>]+>/g, ""), "Nothing timed between 4 pm and 12 am on this day within 5 km.");   // it used to say "Nothing timed on this day"
+});
+
+test("a place with three different deal times gets a row tall enough for all three bars", async () => {
+  const data = file();
+  data.deals = [
+    deal("s1", "Happy hour", "r1", { start: "16:00", end: "18:00" }),
+    deal("s2", "Wing night", "r1", { start: "17:00", end: "20:00" }),
+    deal("s3", "Late night nachos", "r1", { start: "21:00", end: "23:00" }),
+    deal("s4", "Pizza special", "r3", { start: "17:00", end: "20:00" }),
+  ];
+  const b = open({ ...edmonton, url: "/?look=night", desktop: true, fetch: serve(data) });   // Tuesday 5:30 pm, Blue Hour
+  await b.settle();
+  // A row and its track are 30 px high in styles.css unless the app gives them a height of their own.
+  const rowOf = (name) => b.el("timetable").innerHTML.split(/<div class="tt-row(?=[ "])/).slice(1).find((r) => r.includes(`class="nm">${name}<`));
+  const bottoms = (row) => [...row.matchAll(/class="tt-bar[^>]*?top:(\d+)px;height:(\d+)px/g)].map((m) => +m[1] + +m[2]);
+  const pint = rowOf("The Pint");
+  assert.deepEqual(bottoms(pint), [14, 28, 42]);             // three bars, one under the other
+  assert.equal(pint.match(/^[^>]*style="height:(\d+)px"/)?.[1], "46");               // the row holds the third bar: it used to hang 12 px below, onto the next place's row
+  assert.equal(pint.match(/class="tt-track" style="height:(\d+)px"/)?.[1], "46");    // and so does the track the bars sit in
+  assert.doesNotMatch(rowOf("Boston Pizza"), /style="height:\d+px"/);                // a place with one or two bars keeps the usual row
+});
+
+test("late at night the NOW label sits on the left of its line, where there is room for it", async () => {
+  const data = file();
+  data.deals = [deal("l1", "Late happy hour", "r1", { start: "16:00", end: "23:59" })];
+  const flagAt = async (now) => {
+    const b = open({ ...edmonton, now: Date.parse(now), desktop: true, fetch: serve(data) });
+    await b.settle();
+    return b.el("timetable").innerHTML.match(/class="flag" style="([^"]*)">([^<]*)</).slice(1);
+  };
+  assert.deepEqual(await flagAt("2026-11-18T02:00:00Z"), ["left:calc(50% + 6px)", "8:00 NOW"]);   // Tuesday 8 pm, mid-track: to the right of the line, as ever
+  const [style, words] = await flagAt("2026-11-18T05:40:00Z");                                    // Tuesday 11:40 pm: the line is 20 minutes from the right edge
+  assert.equal(words, "11:40 NOW");
+  assert.match(style, /^right:calc\(4\.16\d*% \+ 6px\)$/);   // it used to be left:calc(95.83% + 6px), which ran off a laptop's screen and cut off the word NOW
+});
+
+test("the SUNSET label stays on the right of its line, clear of the NOW label", async () => {
+  const data = file();
+  data.deals = [deal("l1", "Late happy hour", "r1", { start: "16:00", end: "23:59" })];
+  const b = open({ ...edmonton, now: Date.parse("2027-07-21T01:00:00Z"), desktop: true, fetch: serve(data) });   // Tuesday 20 July, 7 pm: sunset is near 9:50 pm, far along the track
+  await b.settle();
+  const html = b.el("timetable").innerHTML;
+  assert.match(html, /class="flag" style="left:calc\([\d.]+% \+ 6px\)">7:00 NOW</);
+  // on the left of its line it was printed on top of the NOW label for most of a summer evening
+  assert.match(html, /class="sunset-flag" style="left:calc\((8[5-9]|9\d)[\d.]*% \+ 6px\)">SUNSET 9:\d\d</);
+});
+
+test("shortly before sunset the NOW label sits on the left of its line, clear of the SUNSET label", async () => {
+  const data = file();
+  data.deals = [deal("l1", "Late happy hour", "r1", { start: "16:00", end: "23:59" })];
+  const marks = async (now) => {
+    const b = open({ ...edmonton, now: Date.parse(now), desktop: true, fetch: serve(data) });
+    await b.settle();
+    const html = b.el("timetable").innerHTML;
+    assert.match(html, /class="sunset-flag" style="left:calc\(60\.\d+% \+ 6px\)">SUNSET 5:1\d</);   // the SUNSET label never moves
+    return html.match(/class="flag" style="([^"]*)">([^<]*)</).slice(1);
+  };
+  assert.deepEqual(await marks("2026-12-23T20:00:00Z"), ["left:calc(33.33333333333333% + 6px)", "2:00 NOW"]);   // Wednesday 23 December, 2 pm: sunset is over three hours off, so to the right of the line, as ever
+  const [style, words] = await marks("2026-12-23T22:40:00Z");                                                   // 4:40 pm: sunset is at about 5:17, and Daylight ends at about 4:47
+  assert.equal(words, "4:40 NOW");
+  assert.match(style, /^right:calc\(44\.4\d*% \+ 6px\)$/);   // it used to be left:calc(55.55% + 6px), which printed "4:40 NOW" on top of "SUNSET 5:17"
+
+  // 5:00 pm: still before sunset, but the look is now Blue Hour, where the SUNSET label is hidden (site/styles.css),
+  // so there is nothing to keep clear of and the NOW label stays on the right of its line.
+  const dusk = open({ ...edmonton, now: Date.parse("2026-12-23T23:00:00Z"), desktop: true, fetch: serve(data) });
+  await dusk.settle();
+  assert.equal(dusk.state.look, "night");
+  assert.deepEqual(dusk.el("timetable").innerHTML.match(/class="flag" style="([^"]*)">([^<]*)</).slice(1), ["left:calc(12.5% + 6px)", "5:00 NOW"]);
+});
+
 test("a deal 'until midnight' with no start is on in the evening, with the time left counted to midnight", async () => {
   const data = file();
   data.deals = [deal("m1", "Late happy hour", "r1", { start: null, end: "00:00", categories: ["drinks"] })];
@@ -274,6 +406,19 @@ test("a refresh that stalls keeps the deals on screen, and the next refresh isn'
   assert.match(b.screen().updated, /^Last updated Nov 17, 2026/);
 });
 
+test("back the next day on a stalled connection: the deals on screen are redrawn for now, not left on yesterday evening", async () => {
+  const b = open({ ...edmonton, fetch: serve(file()) });    // Tuesday 5:30 pm
+  await b.settle();
+  assert.equal(b.el("kickerTime").textContent, "Tuesday · 5:30 pm");
+  assert.equal(b.screen().count, "4");
+  b.opt.fetch = never;
+  await b.wait(18 * HOUR);                                   // Wednesday 11:30 am: the file is over 20 h old, so the app asks again
+  await b.tabShown();
+  assert.equal(b.log.fetches.length, 2);
+  assert.equal(b.el("kickerTime").textContent, "Wednesday · 11:30 am");   // it used to say Tuesday 5:30 pm until the minute timer fired
+  assert.equal(b.screen().count, "0");                       // Tuesday evening's four are not "on now" on Wednesday morning
+});
+
 test("a slow answer that arrives in time is used, and its timer does nothing later", async () => {
   let answer;
   const b = open({ ...edmonton, fetch: () => new Promise((r) => { answer = r; }) });
@@ -300,6 +445,27 @@ test("visitors are never shown the browser's own error text", async () => {
   b = open({ ...edmonton, fetch: async () => reply({ hello: "world" }) });
   await b.settle();
   assert.equal(b.screen().status, "Couldn't load deals right now (unexpected file). Try again");
+});
+
+test("the deals are asked for once more when a service worker takes charge (a first visit, or an app update), so it has a copy for offline", async () => {
+  const b = open({ ...edmonton, fetch: serve(file()) });     // a first visit: no service worker is in charge of the page yet
+  await b.settle();
+  assert.equal(b.log.fetches.length, 1);                     // this download left before the worker existed, so the worker never saw it
+  const before = JSON.stringify(b.screen());
+  await b.workerTakesOver();
+  assert.deepEqual(b.log.fetches, [b.log.fetches[0], b.log.fetches[0]]);   // the same address once more: the worker saves this one
+  assert.equal(JSON.stringify(b.screen()), before);          // quietly: nothing on screen changes
+  assert.equal(b.state.load, "ready");
+  await b.workerTakesOver();
+  assert.equal(b.log.fetches.length, 2);                     // once only
+
+  const back = open({ ...edmonton, fetch: serve(file()), controlled: true });   // a later visit: the worker in charge saw the download and saved it
+  await back.settle();
+  assert.equal(back.log.fetches.length, 1);
+  await back.workerTakesOver();                              // an app update: a new worker takes over and throws the old worker's saved copy away
+  assert.deepEqual(back.log.fetches, [back.log.fetches[0], back.log.fetches[0]]);   // so the deals are asked for once more here too
+  await back.workerTakesOver();
+  assert.equal(back.log.fetches.length, 2);                  // once only
 });
 
 test("a tab left open and in view asks for newer deals once they're old (at most hourly) and says when they're a day old", async () => {
@@ -332,6 +498,19 @@ test("a returning visitor with location allowed sees deals from their last spot 
   await b.settle();
   assert.equal(b.state.loc, "precise");
   assert.equal(b.el("locText").textContent, "Near you");
+});
+
+test("location refused with a last spot saved: the note names the last spot, not downtown", async () => {
+  const b = open({ storage: { city: "edmonton", lastLoc: north(2900) }, location: "prompt", position: "denied", fetch: serve(file()) });
+  await b.settle();
+  await b.tap("locBtn");
+  assert.equal(b.el("locText").textContent, "Your last spot");
+  assert.equal(b.screen().status, "Location is off, so this is your last spot. Tap the place name to try again.");   // it used to say "this is Downtown Edmonton"
+  assert.doesNotMatch(b.el("locBtn").title, /Downtown Edmonton/);
+  const fresh = open({ ...edmonton, location: "prompt", position: "denied", fetch: serve(file()) });   // nothing saved: it really is downtown
+  await fresh.settle();
+  await fresh.tap("locBtn");
+  assert.equal(fresh.screen().status, "Location is off, so this is Downtown Edmonton. Tap the place name to try again.");
 });
 
 // ---------- the city in the address ----------
