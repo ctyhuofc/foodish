@@ -178,7 +178,7 @@ class HealthGate(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
         self.assertIn("Paused after an unreadable AI reply", text)
-        self.assertIn("Read weekly, not daily", text)
+        self.assertIn("Read every 1 to 4 weeks, not daily", text)
         self.assertNotIn("deferred_nothing_new", text)  # it has its own line: not listed under "Other"
         self.assertIn("1 someday_new", text)
 

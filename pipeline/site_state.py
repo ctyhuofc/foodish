@@ -20,7 +20,7 @@ Outcomes                what it means                                         sa
   deferred_ai_backoff   the AI couldn't make sense of this same text before,    kept; retried after a pause
                         so it isn't asked again until the pause is over         (or at once if the text changes)
   deferred_nothing_new  the text changed again, but the last few AI reads of    kept; read again once a week
-                        this site all found the same deals as before
+                        this site found no deal it hadn't had before            (with no deals: after 2, then 4 weeks)
 
 "Retried tomorrow" works because the new text's fingerprint is only saved once the AI has read it.
 A site whose text keeps getting an unreadable AI reply would be retried (and paid for) every day, forever;
@@ -29,8 +29,16 @@ A site whose text keeps getting an unreadable AI reply would be retried (and pai
 Some pages look changed every day without saying anything new: a "Best sellers" list that is shown in a
 different order on each visit, a date, a rotating banner. Each "change" used to cost an AI call, every day
 (in Nov-Dec 2026 about 240 such sites used 40% of the AI budget, which ran out mid-month). `nothing_new()`
-counts AI reads in a row that found the same deals as before ("quiet" on the site's entry); after
-QUIET_AFTER of them the site is read once every QUIET_DAYS instead.
+counts AI reads in a row that found no deal that is new at this site ("quiet" on the site's entry); after
+QUIET_AFTER of them the site is read once every QUIET_DAYS instead, and a site with no deals at all less
+and less often (QUIET_DAYS_MOST).
+
+"New at this site" is `no_new_deals()`: a deal the AI hasn't given for this site before ("known" on the entry,
+kept by `remember()`). Until Dec 2026 it meant "not the same list as the read before", and the AI's list is
+rarely the same twice: a pizza place with a special for each day of the week has seven, the robot keeps six,
+and the AI kept a different six on each read. Measured by replaying 4 to 16 Dec 2026 through this code: 36
+sites were read by the AI on 10 or more of the 13 days, and 9 with this rule. A site whose answer gives the
+same deal different dates on each read still counts as new every time, and is still read.
 
 "Last seen on their site" (each deal's `verified_at`, which the app turns into "May be out of date" after
 30 days) is the last day the robot KNEW what the site said: an outcome in SEEN_TODAY. A site that is only
@@ -61,10 +69,18 @@ SEEN_TODAY = (UNCHANGED, EXTRACTED, NO_DEALS)
 # 3 after the first failure, 14 once it has failed more than once in a row.
 BACKOFF_DAYS = (3, 14)
 
-# A site whose text keeps changing while its deals don't: after this many AI reads in a row that found the
-# same deals as the read before, it is read once every QUIET_DAYS instead of on every change.
+# A site whose text keeps changing while its deals don't: after this many AI reads in a row that found no
+# deal that is new at this site, it is read once every QUIET_DAYS instead of on every change.
 QUIET_AFTER = 3
 QUIET_DAYS = 7
+# A site where the AI finds no deals at all waits twice as long after each further read with nothing new:
+# 7, then 14, then this many days, and never more. (About 900 sites have prices and deal words on their pages
+# and have never had a deal; read every 7 days for ever, they were about half of the AI reads still being
+# made in a replay of 4 to 16 Dec 2026.) A site that has deals always waits QUIET_DAYS: longer, and its
+# deals' "last seen" date would near the 30 days at which the app says "May be out of date".
+QUIET_DAYS_MOST = 28
+# How many different deals a site's entry remembers having had ("known"); the oldest are forgotten first.
+KNOWN_MOST = 40
 
 # Actions on the saved entry
 KEEP, REUSE, CLEAR, CALL_AI = "keep", "reuse", "clear", "call_ai"
@@ -133,26 +149,59 @@ def ai_failed(previous: dict | None, fingerprint: str, prompt_version: int, toda
     return {"hash": fingerprint, "pv": prompt_version, "at": today, "count": count, "until": until}
 
 
-def same_deals(before: list | None, after: list | None) -> bool:
-    """True if two lists of a site's deals say the same thing: the same days, hours, price and dates, in any
-    order. Titles and descriptions are left out, because the AI words them a little differently on each read."""
-    def shape(deals):
-        return sorted(json.dumps([d.get("days"), d.get("start"), d.get("end"), d.get("price"), d.get("valid_from"),
-                                  d.get("valid_until")], sort_keys=True) for d in deals or [] if isinstance(d, dict))
-    return shape(before) == shape(after)
+def shapes(deals: list | None) -> list:
+    """What each of a site's deals says, as text that can be compared: its days, hours, price and dates.
+    Titles and descriptions are left out, because the AI words them a little differently on each read."""
+    return [json.dumps([d.get("days"), d.get("start"), d.get("end"), d.get("price"), d.get("valid_from"),
+                        d.get("valid_until")], sort_keys=True) for d in deals or [] if isinstance(d, dict)]
 
 
-def nothing_new(previous: dict | None, same: bool, prompt_version: int, today: str) -> dict | None:
-    """The "quiet" note to save on a site's entry after the AI has read it. `same`: the AI found the same deals
-    as the read before (same_deals). A read that found something new clears the note (None). After QUIET_AFTER
+def known_deals(entry: dict, prompt_version: int) -> list:
+    """The deals (shapes) the AI has given for this site under these AI instructions, oldest first."""
+    known = entry.get("known") or {}
+    return list(known.get("deals") or []) if known.get("pv") == prompt_version else []
+
+
+def no_new_deals(entry: dict, found: list, prompt_version: int) -> bool:
+    """True if the deals the AI has just found say nothing new for this site: each of them was in the read
+    before (the entry's deals), or in an earlier read under the same AI instructions ("known" on the entry).
+    The AI's list differs a little on almost every read (a different six of seven daily specials, two days
+    put together as one deal), so "the same list as last time" was hardly ever true and such a site was
+    read, and paid for, every day.
+    Finding no deals where there were some is always a change: one bad answer mustn't start a pause that
+    hides a restaurant. No deals where there were none is nothing new."""
+    before, after = shapes(entry.get("deals")), shapes(found)
+    if not after:
+        return not before
+    seen = set(before) | set(known_deals(entry, prompt_version))
+    return all(shape in seen for shape in after)
+
+
+def remember(entry: dict, found: list, prompt_version: int) -> dict:
+    """The "known" note to save on a site's entry after the AI has read it: the different deals it has given
+    for this site, the KNOWN_MOST most recent, latest last. Call it before the entry's deals are replaced:
+    an entry saved before the note existed starts it from its saved deals and what was just found.
+    Tied to the AI instructions, like "quiet": new instructions start it afresh. It is kept when something
+    new is found (only the count in "quiet" starts again)."""
+    saved = shapes(entry.get("deals")) if entry.get("pv") == prompt_version else []
+    latest_first = dict.fromkeys(reversed(known_deals(entry, prompt_version) + saved + shapes(found)))
+    return {"pv": prompt_version, "deals": list(latest_first)[:KNOWN_MOST][::-1]}
+
+
+def nothing_new(previous: dict | None, same: bool, prompt_version: int, today: str, has_deals: bool = True) -> dict | None:
+    """The "quiet" note to save on a site's entry after the AI has read it. `same`: the AI found no deal that
+    is new at this site (no_new_deals). A read that found something new clears the note (None). After QUIET_AFTER
     reads in a row with nothing new the note gets "until": no AI read before that day, unless the AI
-    instructions change. When the pause is over the site is read again; still nothing new, another pause."""
+    instructions change. When the pause is over the site is read again; still nothing new, another pause.
+    `has_deals`: the AI found deals this time. With none, each pause is twice the one before, up to
+    QUIET_DAYS_MOST; with deals it is always QUIET_DAYS."""
     if not same:
         return None
     count = ((previous or {}).get("count", 0) if (previous or {}).get("pv") == prompt_version else 0) + 1
     note = {"pv": prompt_version, "count": count}
     if count >= QUIET_AFTER:
-        note["until"] = (dt.date.fromisoformat(today) + dt.timedelta(days=QUIET_DAYS)).isoformat()
+        wait = QUIET_DAYS if has_deals else min(QUIET_DAYS * 2 ** (count - QUIET_AFTER), QUIET_DAYS_MOST)
+        note["until"] = (dt.date.fromisoformat(today) + dt.timedelta(days=wait)).isoformat()
     return note
 
 
