@@ -259,6 +259,7 @@
     if (loc === LOC.PRECISE) {
       state.me = { lat: coords.lat, lng: coords.lng, label: "Near you" };
       store.set("lastLoc", { lat: coords.lat, lng: coords.lng });
+      reconcilePush(); // the daily alert follows the visitor: signed up downtown, really 10 km away
     } else if (loc === LOC.LAST_KNOWN) state.me = { ...coords, label: "Your last spot" };
     else if (loc === LOC.DEFAULT || loc === LOC.AWAY) state.me = { ...cityCentre(), label: city().label };
     $("locText").textContent = loc === LOC.LOCATING ? "Finding you…" : state.me.label;
@@ -1018,7 +1019,9 @@
     const t = setTimeout(() => reject(new Error(why)), ms);
     Promise.resolve(p).then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
   });
-  async function pushSubscription(on, spot, cats) {
+  // radiusKm: the alert's distance. The switch and the kinds box send the distance on screen, as they always
+  // have; a quiet re-post (reconcilePush) hands back the one the service already holds.
+  async function pushSubscription(on, spot, cats, radiusKm = Math.min(state.radius, 25)) {
     // If the service worker can't install (storage full, blocked, a failed download) "ready" never answers.
     // Waiting forever held both alert switches for the whole visit; now it gives up and the caller says so.
     const reg = await registerSW();
@@ -1027,14 +1030,20 @@
     let sub = await reg.pushManager.getSubscription();
     if (on) {
       if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(CFG.VAPID_PUBLIC_KEY) });
+      const at = { lat: +spot.lat.toFixed(3), lng: +spot.lng.toFixed(3) };
       const res = await fetch(CFG.API_URL + "/subscribe", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ subscription: sub, lat: +spot.lat.toFixed(3), lng: +spot.lng.toFixed(3), radius_km: Math.min(state.radius, 25), categories: cats }) });
+        body: JSON.stringify({ subscription: sub, ...at, radius_km: radiusKm, categories: cats }) });
       if (!res.ok) throw new Error(`alerts service said ${res.status}`); // refused: the switch must not show "on"
       unsubList(sub.endpoint, "signed_up"); // this address is current again: never delete it later
+      // What the service now holds, noted on the phone ("pushPosted"): reconcilePush reads it to tell when the
+      // service's copy is missing or for the wrong spot, and to keep the alert's distance when it posts again.
+      // Only written after the service said yes.
+      store.set("pushPosted", { endpoint: sub.endpoint, ...at, radius_km: radiusKm });
     } else if (sub) {
       // Remember the address first, stop alerts in this browser straight away, then ask the service to delete
       // the sign-up. If that fails, the next open asks again (retryUnsubscribes) until it's done.
       const endpoint = sub.endpoint;
+      store.set("pushPosted", null);
       unsubList(endpoint, "queued");
       try { await sub.unsubscribe(); } finally { await sendUnsubscribe(endpoint); }
     }
@@ -1072,24 +1081,40 @@
     }
     if (!("Notification" in window) && (want.nearbyWatch || want.pushDaily)) { msg.textContent = "This browser can't show notifications."; return; }
     const cats = pushCatsList();
+    const edit = store.get("pushDaily", false) && want.pushDaily; // already on and staying on: the kinds box was changed
     store.set("nearbyWatch", want.nearbyWatch); store.set("pushDaily", want.pushDaily); store.set("pushCats", cats.join(", "));
     want.nearbyWatch ? startWatch() : stopWatch();
     if (pushSupported && "pushDaily" in change) {
       try { await pushSubscription(want.pushDaily, state.me || cityCentre(), cats); }
-      catch { msg.textContent = "Couldn't set up daily alerts right now. Please try again later."; store.set("pushDaily", false); }
+      catch {
+        // A first sign-up that fails has nothing stored, so the switch goes back to off. A change to the kinds
+        // that fails leaves the earlier sign-up where it was and its alerts still arrive: the switch stays on
+        // (it used to say off while the alerts kept coming). The note of what the service holds is dropped, so
+        // the next open sends the new kinds by itself (reconcilePush).
+        if (edit) { msg.textContent = "Couldn't save that change right now. Please try again later."; store.set("pushPosted", null); }
+        else { msg.textContent = "Couldn't set up daily alerts right now. Please try again later."; store.set("pushDaily", false); }
+      }
     }
     syncAlertsBadge(); syncAlertsUI();
   }
-  // On opening: the daily heads-up is switched on here, but the browser may have lost its sign-up (site data
-  // cleared, sign-up expired). Quietly sign up again; permission is already granted, so nothing is asked.
+  // On opening, and when the phone gives a precise location: the daily heads-up is switched on here, but the
+  // alerts service's copy of the sign-up may be missing or out of date (the rule is AS.signUpStale). The browser
+  // lost its sign-up (site data cleared, sign-up expired), the last post never reached the service, or the
+  // switch was turned on downtown before location was shared and the visitor is really somewhere else.
+  // Quietly sign up again; permission is already granted, so nothing is asked.
   // If it fails, say nothing and leave the switch on: the next open tries again.
   async function reconcilePush() {
     if (!pushSupported || alertsState() !== "on" || !store.get("pushDaily", false) || state.alertsBusy) return;
     state.alertsBusy = true;
     try {
       const reg = (await within(navigator.serviceWorker.getRegistration(), SW_READY_MS, "service worker not ready")) || (await registerSW());
-      if (reg && (await within(reg.pushManager.getSubscription(), SW_READY_MS, "service worker not ready"))) return;
-      await pushSubscription(true, state.me || store.get("lastLoc", null) || cityCentre(), pushCatsList());
+      const sub = reg && (await within(reg.pushManager.getSubscription(), SW_READY_MS, "service worker not ready"));
+      const posted = store.get("pushPosted", null);
+      // only a real fix moves the alerts: a city that is just being looked at (a link, the picker) never does
+      if (!AS.signUpStale(posted, sub && sub.endpoint, posted && state.loc === LOC.PRECISE ? km(state.me, posted) : null)) return;
+      // The distance stays the one the alert was set up with: a "1 km" chip or a shared ?km=1 link changes what
+      // is on screen, not the alerts. Only with nothing noted is the distance on screen all there is to send.
+      await pushSubscription(true, state.me || store.get("lastLoc", null) || cityCentre(), pushCatsList(), (posted && posted.radius_km) || undefined);
     } catch { /* quiet */ } finally { state.alertsBusy = false; }
   }
   function b64ToU8(b64) {

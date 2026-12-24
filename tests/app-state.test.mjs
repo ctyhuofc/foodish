@@ -197,6 +197,28 @@ test("wantedKind: the 'only these kinds' box; empty means every kind", () => {
   assert.equal(as.wantedKind(["wings"], undefined), false);
 });
 
+// The same cases as OnlyTheseKinds in tests/test_notify.py: the daily alert must read the box the same way.
+test("wantedKind: a kind typed the everyday way still counts ('burger' for burgers), but not a word inside another", () => {
+  assert.equal(as.wantedKind(["burger"], ["burgers"]), true);                // it used to match nothing: switch on, no alerts
+  assert.equal(as.wantedKind(["taco"], ["drinks", "tacos"]), true);
+  assert.equal(as.wantedKind(["happy hours"], ["happy hour"]), true);
+  assert.equal(as.wantedKind(["happy hour."], ["happy hour"]), true);        // a full stop at the end
+  assert.equal(as.wantedKind(["tea"], ["steak"]), false);                    // inside the word, not the start of it
+  assert.equal(as.wantedKind(["beer"], ["drinks"]), false);                  // another word altogether still matches nothing
+  assert.equal(as.wantedKind(["."], ["wings"]), true);                       // only punctuation: nothing listed, so every kind
+  assert.equal(as.wantedKind(["wings"], [""]), false);
+});
+
+test("signUpStale: the daily sign-up is posted again when the service's copy is missing, for another address, or over 1 km off", () => {
+  const posted = { endpoint: "https://push.example/a", lat: 53.544, lng: -113.491 };   // what the service last accepted
+  assert.equal(as.signUpStale(posted, "https://push.example/a"), false);        // on opening, nothing changed
+  assert.equal(as.signUpStale(null, "https://push.example/a"), true);           // nothing saved: the last post never got through
+  assert.equal(as.signUpStale(posted, "https://push.example/b"), true);         // the browser made a new sign-up since
+  assert.equal(as.signUpStale(posted, null), true);                             // the browser lost its sign-up
+  assert.equal(as.signUpStale(posted, "https://push.example/a", 0.4), false);   // a precise fix close to the saved spot
+  assert.equal(as.signUpStale(posted, "https://push.example/a", 10.6), true);   // signed up downtown, really at home
+});
+
 // ---------- the deals file: one bad record must not blank the city ----------
 const goodDeal = { id: "d1", title: "Wing night", description: "", price: "$5", price_unit: null, days: [3], start: "16:00", end: null,
   categories: ["wings"], valid_from: null, valid_until: null, dine_in_only: true, source_url: "https://x.example/", restaurant_ids: ["r1"], verified_at: "2026-12-20" };

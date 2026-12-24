@@ -372,6 +372,101 @@ test("on a later open with the daily switch on and the worker stuck, the switche
   assert.equal(b.saved("nearbyWatch"), true);
 });
 
+// The phone's own push store and the alerts service, both pretend. The phone keeps the sign-up its browser made
+// from one open to the next (the pretend browser's built-in one always answers "no sign-up"); the service keeps
+// the last sign-up it accepted, and can be switched to unreachable (up = false).
+function alertsWorld() {
+  const w = { sub: null, made: 0, up: true, posts: [], stored: null };
+  w.fetch = async (url, init) => {
+    if (!url.endsWith("/subscribe")) return reply(file());
+    w.posts.push(JSON.parse(init.body));
+    if (!w.up) throw new TypeError("Failed to fetch");
+    w.stored = w.posts.at(-1);
+    return reply({ ok: true });
+  };
+  // Opens the app on that phone; give the last open as `from` for "the same phone, opened again later".
+  w.open = async (o, from) => {
+    const b = from ? from.reload(o) : open({ ...o, fetch: w.fetch });
+    (await b.ctx.navigator.serviceWorker.register()).pushManager = {
+      async getSubscription() { return w.sub; },
+      async subscribe() {
+        const endpoint = `https://fcm.googleapis.com/fcm/send/phone-${++w.made}`;
+        w.sub = { endpoint, toJSON: () => ({ endpoint }), async unsubscribe() { w.sub = null; return true; } };
+        return w.sub;
+      },
+    };
+    await b.settle();
+    return b;
+  };
+  return w;
+}
+
+test("a daily alert signed up downtown moves to where the visitor really is once the phone says so", async () => {
+  const w = alertsWorld();
+  let b = await w.open({ ...edmonton, notification: "granted" });   // a first visit: location not shared yet
+  await b.tap("pushDaily");
+  assert.deepEqual([w.stored.lat, w.stored.lng, w.stored.radius_km], [53.544, -113.491, 5]);   // downtown, 5 km: all the app knew
+  await b.pick("radiusGroup", { radius: "1" });                              // browsing closer in is not a request to shrink the alerts
+  assert.equal(w.posts.length, 1);
+  const home = north(-9800);                                                 // 9.8 km south
+  b = await w.open({ location: "granted", position: home }, b);              // another day, location allowed, opened at home
+  assert.equal(b.el("locText").textContent, "Near you");
+  assert.deepEqual([w.stored.lat, w.stored.lng], [+home.lat.toFixed(3), +home.lng.toFixed(3)]);   // it used to stay downtown for good
+  assert.equal(w.posts.length, 2);
+  assert.equal(w.stored.radius_km, 5);                                       // the move keeps the alert's own distance, not the "1 km" on screen
+  b = await w.open({ position: north(-9500) }, b);                           // 300 m from there: not worth a new sign-up
+  assert.equal(w.posts.length, 2);
+  // looking at another city is not a request to move the alerts
+  await b.pick("cityPanel", { city: "vancouver" });
+  b = await w.open({ url: "/?city=toronto", location: "prompt", position: "pending" }, b);
+  assert.equal(b.state.city, "toronto");
+  assert.equal(w.posts.length, 2);
+  assert.equal(w.made, 1);                                                   // the same browser sign-up all along
+});
+
+test("a sign-up the alerts service never received is sent again on the next open", async () => {
+  const w = alertsWorld();
+  let b = await w.open({ ...edmonton, notification: "granted" });
+  await b.tap("pushDaily");
+  assert.equal(w.posts.length, 1);
+  w.sub = null; w.stored = null;                             // the sign-up expires: the service removes it, the phone drops it
+  w.up = false;
+  b = await w.open({}, b);                                   // opened at a moment the service can't be reached
+  assert.equal(w.posts.length, 2);                           // it tried, quietly
+  assert.equal(b.el("pushDaily").getAttribute("aria-pressed"), "true");
+  assert.equal(b.el("alertsMsg").textContent, "");
+  w.up = true;
+  b = await w.open({}, b);                                   // the next open
+  assert.equal(w.stored && w.stored.subscription.endpoint, w.sub.endpoint);   // it used to stay missing: switch on, no alerts
+  b = await w.open({}, b);
+  assert.equal(w.posts.length, 3);                           // once it's through, later opens leave it alone
+});
+
+test("a change to 'only these kinds' that can't be saved leaves the daily switch on, and says so", async () => {
+  const w = alertsWorld();
+  let b = await w.open({ ...edmonton, notification: "granted" });
+  await b.tap("pushDaily");
+  w.up = false;                                              // the service can't be reached at that moment
+  b.el("pushCats").value = "wings";
+  b.el("pushCats").onchange();
+  await b.settle();
+  assert.equal(b.saved("pushDaily"), true);                  // it used to go to off, while the alerts kept arriving
+  assert.equal(b.el("pushDaily").getAttribute("aria-pressed"), "true");
+  assert.equal(b.el("alertsMsg").textContent, "Couldn't save that change right now. Please try again later.");
+  assert.ok(w.sub && w.stored, "the sign-up is still there, so 'on' is the truth");
+  w.up = true;
+  await w.open({}, b);                                       // the next open sends the change by itself
+  assert.deepEqual(w.stored.categories, ["wings"]);
+  // a first sign-up that fails still ends with the switch off: nothing is stored then
+  const first = alertsWorld();
+  first.up = false;
+  b = await first.open({ ...edmonton, notification: "granted" });
+  await b.tap("pushDaily");
+  assert.equal(b.el("alertsMsg").textContent, SETUP_FAILED);
+  assert.equal(b.saved("pushDaily"), false);
+  assert.equal(b.el("pushDaily").getAttribute("aria-pressed"), "false");
+});
+
 // ---------- loading ----------
 test("a download that stalls ends in 'Try again' after 20 s, and trying again works", async () => {
   const b = open({ ...edmonton, fetch: never });

@@ -186,12 +186,23 @@ def still_to_come(deals, now):
     return [d for d in deals if ds.deal_state(d, now) in (ds.ON_NOW, ds.LATER, ds.ALL_DAY)]
 
 
+def wanted_kind(kinds, categories):
+    """The "only these kinds" box: no kinds listed means every kind.
+    The box is free text and the deals only ever carry a short list of kinds, mostly plurals ("burgers",
+    "tacos", "happy hour"). Someone who typed "burger", "taco" or "happy hour." matched nothing and got no
+    alerts from a switch that showed on. So a typed kind counts when a deal's kind starts with it, or it
+    starts with a deal's kind, punctuation at its ends aside. Not "anywhere inside": "tea" is inside "steak".
+    site/app-state.js (wantedKind) reads the box the same way for the "near a deal" alerts: change both together."""
+    want = [k for k in (str(k or "").strip(" \t\r\n.,;:!?'\"") for k in kinds or []) if k]
+    return not want or any(isinstance(c, str) and c != "" and (c.startswith(k) or k.startswith(c))
+                           for c in categories or [] for k in want)
+
+
 def alert_for(s, todays, by_id, today):
     """The push message for one subscriber (JSON text), or None if no deal today is near them."""
-    cats = set(s.get("categories") or [])
     near = []
     for d in todays:
-        if cats and not cats & set(d.get("categories") or []):
+        if not wanted_kind(s.get("categories"), d.get("categories")):
             continue
         # the closest of this deal's places that we actually know, with its name
         places = [(km(s["lat"], s["lng"], by_id[i]["lat"], by_id[i]["lng"]), by_id[i]["name"])
