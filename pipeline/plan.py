@@ -40,17 +40,21 @@ SCHEDULES = {
     "47 11 * * *": BACKUP,   # 5:47 am: refresh only if the 4 am run didn't happen (GitHub can drop or delay runs)
     "23 13 * * *": BACKUP,   # 7:23 am: same rule
     "15 22 * * *": NOTIFY,   # 4:15 pm: send daily alerts, only if the exact 3:45 pm trigger (worker/cron) didn't
-    "5 9 * * 0": WEEKLY,     # Sunday 3:05 am: re-discover restaurants, then refresh deals
+    "5 9 * * 0": WEEKLY,     # Sunday 3:05 am: re-discover restaurants; refresh deals only if the 4 am run hasn't
 }
 # Times daily.yml used to list. GitHub can start a run hours after its time, so one queued for an old
 # time may still turn up after the change: it does nothing, instead of failing as "unknown".
 RETIRED = {"45 21 * * *"}  # the alerts backup until Dec 2026, the same minute as the exact trigger
 TASKS = ("all", "discover", "scrape", "notify", "pages")  # manual "Run workflow" choices
-BACKUP_FRESH_HOURS = 12  # a backup run skips the refresh if deals are newer than this
+BACKUP_FRESH_HOURS = 12  # a backup run skips the refresh if deals are newer than this (or made since the last 4 am: see below)
 # The 4:17 run skips if the exact 4 am trigger (worker/cron) already refreshed. GitHub starts its own schedules
 # hours late (the 4:17 one around 9:30 am in Dec 2026), so this has to cover a long wait: at 3 hours every
 # site was read twice a day, and changed sites were sent to the AI twice.
 DAILY_FRESH_HOURS = 12
+# 12 hours is not always enough: GitHub has started the 4:17 schedule the next night (04:44 UTC on 16 Dec 2026,
+# 18.5 h late), a few hours before the next 4 am read. So deals made since the most recent 4:00 am (10:00 UTC)
+# also count as refreshed, for the morning, backup and weekly schedules alike. The 12 hours stay as they are:
+# when the 4 am trigger isn't working, yesterday's 16-hour-old refresh must still be redone by a run on time.
 # The 4:15 pm alert run is a backup for the exact 3:45 pm trigger, and GitHub starts it hours late too.
 # Until Dec 2026 it sent a second alert every day: at 6-8 pm on good days, and between midnight and 6 am
 # Edmonton time on 10 days out of 30 (22 Nov - 21 Dec).
@@ -68,17 +72,26 @@ class Plan:
 
 def decide(event: str, schedule: str = "", task: str = "", *, restaurants_empty: bool = False,
            deals_age_hours: float | None = None, alerts_age_hours: float | None = None,
-           hours_late: float | None = None) -> Plan:
+           hours_late: float | None = None, hours_since_4am: float | None = None) -> Plan:
     """Pure decision table. `deals_age_hours` = hours since data/deals.json was generated,
     `alerts_age_hours` = hours since the daily alerts last went out, `hours_late` = how long after its
-    own time GitHub started this schedule (each None if unknown)."""
+    own time GitHub started this schedule, `hours_since_4am` = hours since the most recent 10:00 UTC,
+    when the exact 4 am trigger reads the websites (each None if unknown)."""
     if event == "schedule":
         role = SCHEDULES.get(schedule)
         if role is None and schedule in RETIRED:
             return Plan(False, False, False, "a schedule Foodish no longer uses: nothing to do")
         if role is None:
             raise ValueError(f"Unknown schedule {schedule!r}: add it to SCHEDULES in pipeline/plan.py")
+        # "The day's read is done": deals newer than 12 h, or made since the last 4:00 am (10:00 UTC).
+        window = max(BACKUP_FRESH_HOURS if role == BACKUP else DAILY_FRESH_HOURS, hours_since_4am or 0)
+        fresh = deals_age_hours is not None and deals_age_hours < window
         if role == WEEKLY:
+            # GitHub starts this hours after the exact 4 am trigger (9 am to 7 pm in Dec 2026), and it used to read
+            # every site a second time each Sunday. Newly found restaurants are read at the next 4 am run.
+            if fresh:
+                return Plan(True, False, False,
+                            f"weekly: find restaurants (deals already refreshed {deals_age_hours:.1f} h ago)")
             return Plan(True, True, False, "weekly: find restaurants, then refresh deals")
         if role == NOTIFY:
             if alerts_age_hours is not None and 0 <= alerts_age_hours < ALERTS_FRESH_HOURS:
@@ -88,10 +101,10 @@ def decide(event: str, schedule: str = "", task: str = "", *, restaurants_empty:
                 return Plan(restaurants_empty, False, False,
                             f"alerts backup: GitHub started this {hours_late:.1f} h late, too late in the day to send")
             return Plan(restaurants_empty, False, True, "alerts backup: the 3:45 pm trigger hadn't sent them")
-        if role == BACKUP and deals_age_hours is not None and deals_age_hours < BACKUP_FRESH_HOURS:
+        if role == BACKUP and fresh:
             return Plan(restaurants_empty, False, False,
                         f"backup: deals refreshed {int(deals_age_hours)} h ago, nothing to do")
-        if role == DAILY and deals_age_hours is not None and deals_age_hours < DAILY_FRESH_HOURS:
+        if role == DAILY and fresh:
             return Plan(restaurants_empty, False, False,
                         f"morning: the 4 am trigger already refreshed deals {deals_age_hours:.1f} h ago")
         return Plan(restaurants_empty, True, False, "backup: the morning refresh hadn't run" if role == BACKUP else "morning: refresh deals")
@@ -150,8 +163,11 @@ def main(argv=None, now: dt.datetime | None = None) -> int:
     ap.add_argument("--task", default=os.environ.get("PLAN_TASK", ""))
     args = ap.parse_args(argv)
     try:
-        alerts = _alert_facts(args.schedule, now or dt.datetime.now(dt.timezone.utc))
-        plans = {c.id: decide(args.event, args.schedule, args.task, **_facts(c), **alerts) for c in cities.all_cities()}
+        now = now or dt.datetime.now(dt.timezone.utc)
+        alerts = _alert_facts(args.schedule, now)
+        since_4am = hours_late("0 10 * * *", now)  # the exact 4 am trigger (worker/cron) fires at 10:00 UTC
+        plans = {c.id: decide(args.event, args.schedule, args.task, **_facts(c), **alerts, hours_since_4am=since_4am)
+                 for c in cities.all_cities()}
     except ValueError as e:
         print(f"::error::{e}")
         return 1

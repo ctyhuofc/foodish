@@ -39,6 +39,9 @@ class MatchesTheOldWorkflow(unittest.TestCase):
                 if schedule == "17 10 * * *" and age is not None and age < plan.DAILY_FRESH_HOURS:
                     # deliberate change: skip if the exact 4 am trigger (worker/cron) already refreshed
                     want = (want[0], False, want[2])
+                if schedule == "5 9 * * 0" and age is not None and age < plan.DAILY_FRESH_HOURS:
+                    # deliberate change: GitHub starts the weekly run hours after the 4 am read, so it only finds restaurants
+                    want = (want[0], False, want[2])
                 self.assertEqual((p.discover, p.scrape, p.notify), want)
 
 
@@ -82,6 +85,52 @@ class Guards(unittest.TestCase):
         # without the 4 am trigger, yesterday's refresh is the newest: the daily run still does its job
         for yesterday in (16, 18.3, 24, 30):
             self.assertTrue(plan.decide("schedule", "17 10 * * *", deals_age_hours=yesterday).scrape, yesterday)
+
+    def test_weekly_run_does_not_read_every_site_again_after_the_4am_read(self):
+        # Sun 20 Dec 2026: the 4 am trigger refreshed at 10:00 UTC, GitHub started the weekly schedule at 15:12 UTC
+        # and every site was read a second time the same morning.
+        p = plan.decide("schedule", "5 9 * * 0", deals_age_hours=5)
+        self.assertEqual((p.discover, p.scrape, p.notify), (True, False, False))
+        # old deals, or a city with no deals file yet: the weekly run still reads
+        for age in (24, None):
+            p = plan.decide("schedule", "5 9 * * 0", deals_age_hours=age)
+            self.assertEqual((p.discover, p.scrape, p.notify), (True, True, False), age)
+
+    def test_a_schedule_github_starts_the_next_night_does_not_read_every_site_again(self):
+        # 16 Dec 2026: GitHub started the 15 Dec 4:17 am schedule at 04:44 UTC, 18.5 h late. The 4 am trigger had
+        # refreshed that morning, so the deals were made since the last 10:00 UTC: nothing to do.
+        for cron in ("17 10 * * *", "47 11 * * *", "23 13 * * *", "5 9 * * 0"):
+            self.assertFalse(plan.decide("schedule", cron, deals_age_hours=18.6, hours_since_4am=18.7).scrape, cron)
+            # deals from before the last 4 am (the trigger missed it) are still refreshed, however late the run
+            self.assertTrue(plan.decide("schedule", cron, deals_age_hours=22, hours_since_4am=17).scrape, cron)
+            # a run on time with deals that old: yesterday's refresh is the newest, so it reads
+            self.assertTrue(plan.decide("schedule", cron, deals_age_hours=18.6, hours_since_4am=0.3).scrape, cron)
+
+    def test_the_plan_works_out_the_hours_since_4am_from_the_clock(self):
+        import datetime as dt
+        import json
+        import tempfile
+        from unittest import mock
+        import cities
+        now = dt.datetime(2026, 12, 16, 4, 44, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = cities.get("edmonton")
+            city = cities.City(**{**base.__dict__, "id": "_t", "data_dir": tmp})
+            city.deals.parent.mkdir(parents=True, exist_ok=True)
+            city.deals.write_text(json.dumps({"generated_at": "2026-12-15T10:07:00+00:00"}))
+            city.restaurants.write_text(json.dumps([{"name": "x"}]))
+            out = Path(tmp) / "out"
+
+            class Clock(dt.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return now.astimezone(tz) if tz else now
+            with mock.patch.object(plan.cities, "all_cities", lambda: [city]), \
+                    mock.patch.object(plan.dt, "datetime", Clock), \
+                    mock.patch.dict(plan.os.environ, {"GITHUB_OUTPUT": str(out)}), \
+                    mock.patch("builtins.print"):
+                self.assertEqual(plan.main(["--event", "schedule", "--schedule", "17 10 * * *"], now=now), 0)
+            self.assertIn("scrape=false\n", out.read_text())
 
     def test_4am_trigger_is_a_manual_scrape(self):
         p = plan.decide("workflow_dispatch", task="scrape", deals_age_hours=24)
