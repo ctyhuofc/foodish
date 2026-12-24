@@ -23,6 +23,10 @@ try:
     from cryptography.hazmat.primitives import serialization  # noqa: E402
     from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 except ImportError:
+    # On a computer without the alert packages these tests are skipped. On GitHub that would be a silent
+    # hole (every alert test "passing" by not running), so there a missing package is an error.
+    if os.environ.get("CI"):
+        raise
     notify = None
 
 TOKEN = "secret-admin-token-for-tests"
@@ -83,6 +87,7 @@ class SendLoop(unittest.TestCase):
                   mock.patch.object(notify, "still_to_come", side_effect=lambda deals, now: deals),
                   mock.patch.object(notify, "API", "https://api.example.test"),
                   mock.patch.object(notify, "AUTH", {"Authorization": f"Bearer {TOKEN}"}),
+                  mock.patch.object(notify, "LIST_WAIT", 0),
                   mock.patch.dict(os.environ, {"VAPID_PRIVATE_KEY": "fake-vapid-key"})):
             p.start()
             self.addCleanup(p.stop)
@@ -102,6 +107,29 @@ class SendLoop(unittest.TestCase):
                 mock.patch.object(notify, "webpush", push), redirect_stdout(out):
             notify.main()
         return out.getvalue(), push, post
+
+    def run_pages(self, answers, webpush=None):
+        """Runs main() against a service that gives these answers to GET /subscriptions, one per request:
+        a list or dict is sent as JSON, a number is that error status, an exception is a network failure.
+        Returns (printed text, the fake webpush, the fake requests.get, the fake requests.post)."""
+        def reply(answer):
+            if isinstance(answer, Exception):
+                raise answer
+            r = mock.Mock(status_code=answer if isinstance(answer, int) else 200, headers={"Authorization": f"Bearer {TOKEN}"})
+            if isinstance(answer, int):
+                r.raise_for_status.side_effect = requests.HTTPError(f"{answer} Error", response=r)
+            else:
+                r.raise_for_status.return_value = None
+                r.json.return_value = answer
+            return r
+        left = list(answers)
+        get = mock.Mock(side_effect=lambda *a, **kw: reply(left.pop(0)))
+        push = webpush or mock.Mock()
+        out = io.StringIO()
+        with mock.patch.object(notify.requests, "get", get), mock.patch.object(notify.requests, "post") as post, \
+                mock.patch.object(notify, "webpush", push), redirect_stdout(out):
+            notify.main()
+        return out.getvalue(), push, get, post
 
     def fail_for(self, bad_endpoint, exc):
         """A fake webpush that raises `exc` for one subscriber and works for the rest."""
@@ -189,6 +217,97 @@ class SendLoop(unittest.TestCase):
     def test_stops_when_out_of_time(self):
         with mock.patch.object(notify, "BUDGET", -1), self.assertRaises(SystemExit):
             self.run_main([sub(FCM + "a"), sub(FCM + "b")])
+
+    # ---- reading the sign-up list from the alerts service (worker/worker.js) ----
+    def test_follows_the_pages_to_the_end(self):
+        pages = [{"subscriptions": [sub(FCM + "a"), sub(FCM + "b")], "cursor": "p2"},
+                 {"subscriptions": [sub(FCM + "c")], "cursor": "p3"},
+                 {"subscriptions": [sub(FCM + "d")], "cursor": None}]
+        out, push, get, _ = self.run_pages(pages)
+        self.assertEqual([c.args[0]["endpoint"] for c in push.call_args_list], [FCM + x for x in "abcd"])
+        self.assertIn("4 subscribers · 4 alerts sent", out)
+        self.assertNotIn("couldn't be read", out)
+        self.assertEqual([c.kwargs["params"] for c in get.call_args_list],
+                         [{"paged": "1"}, {"paged": "1", "cursor": "p2"}, {"paged": "1", "cursor": "p3"}])
+        self.assertTrue(all(c.args[0].endswith("/subscriptions") and c.kwargs["headers"] == notify.AUTH for c in get.call_args_list))
+
+    def test_a_service_from_before_pages_still_works(self):
+        """Merging changes this file at once; the service only changes when it's set up again."""
+        out, push, get, _ = self.run_pages([[sub(FCM + "a"), sub(FCM + "b")]])
+        self.assertEqual(push.call_count, 2)
+        self.assertEqual(get.call_count, 1)
+        self.assertTrue(self.sent_note.exists())
+
+    def test_a_passing_problem_is_tried_again(self):
+        for hiccup in (503, 500, 429, 400, requests.ConnectionError("reset"), requests.Timeout("slow")):
+            with self.subTest(str(hiccup)), mock.patch.object(notify.time, "sleep") as wait:
+                out, push, get, _ = self.run_pages([hiccup, hiccup, {"subscriptions": [sub(FCM + "a")], "cursor": None}])
+                self.assertEqual(push.call_count, 1)
+                self.assertEqual(wait.call_count, 2)
+
+    def test_the_services_own_trouble_isnt_blamed_on_the_password(self):
+        with self.assertRaises(SystemExit) as e:
+            self.run_pages([503, 503, 503])
+        said = str(e.exception.code)
+        self.assertIn("503", said)
+        self.assertIn("problem of its own", said)
+        self.assertNotIn("check ADMIN_TOKEN", said)
+        self.assertNotIn(TOKEN, said)
+        self.assertFalse(self.sent_note.exists())  # the backup run tries again
+
+    def test_a_wrong_password_is_said_once_and_not_retried(self):
+        for code in (401, 403, 404):
+            with self.subTest(code), self.assertRaises(SystemExit) as e:
+                self.run_pages([code])  # a second request would fail this test: there is no second answer
+            self.assertIn(f"said {code} (check ADMIN_TOKEN and API_URL)", str(e.exception.code))
+            self.assertNotIn(TOKEN, str(e.exception.code))
+
+    def test_an_older_service_saying_400_gets_the_fix(self):
+        with self.assertRaises(SystemExit) as e:
+            self.run_pages([400, 400, 400])
+        self.assertIn("Set up alerts service", str(e.exception.code))
+
+    def test_a_later_page_failing_doesnt_cost_the_first_pages_their_alert(self):
+        out, push, get, _ = self.run_pages([{"subscriptions": [sub(FCM + "a"), sub(FCM + "b")], "cursor": "p2"}, 503, 503, 503])
+        self.assertEqual(push.call_count, 2)
+        self.assertIn("2 alerts sent", out)
+        self.assertIn("the rest of the sign-up list couldn't be read", out)
+        self.assertIn("::warning", out)
+        self.assertNotIn(TOKEN, out)
+        self.assertTrue(self.sent_note.exists())  # something was sent: today's alerts count as done
+
+    def test_part_of_the_list_and_nothing_sent_isnt_a_finished_day(self):
+        far = sub(FCM + "a", lat=10.0, lng=10.0)  # nobody near a deal in the part that was read
+        for rest in ([503, 503, 503], [{"oops": 1}], [{"subscriptions": "nope", "cursor": None}]):
+            with self.subTest(str(rest)), self.assertRaises(SystemExit):
+                self.run_pages([{"subscriptions": [far], "cursor": "p2"}, *rest])
+            self.assertFalse(self.sent_note.exists())
+
+    def test_a_cursor_going_round_in_circles_stops(self):
+        loop = {"subscriptions": [sub(FCM + "a")], "cursor": "same"}
+        out, push, get, _ = self.run_pages([loop, loop, loop, loop])
+        self.assertEqual(get.call_count, 2)
+        self.assertIn("couldn't be read", out)
+        with mock.patch.object(notify, "MAX_PAGES", 3):  # and a list that never ends stops too
+            endless = [{"subscriptions": [sub(FCM + str(i))], "cursor": f"c{i}"} for i in range(10)]
+            out, push, get, _ = self.run_pages(endless)
+        self.assertEqual(get.call_count, 3)
+
+    def test_asks_for_pages_the_way_the_service_reads_them(self):
+        """Two files, two languages: the words they pass each other are checked here."""
+        js = (ROOT / "worker" / "worker.js").read_text()
+        for said in ('searchParams.get("paged")', 'searchParams.get("cursor")', 'env.SUBS, "subscriptions")', "cursor: page.cursor"):
+            self.assertIn(said, js)
+        _, _, get, _ = self.run_pages([{"subscriptions": [], "cursor": "next"}, {"subscriptions": [], "cursor": None}])
+        self.assertEqual(set(get.call_args_list[1].kwargs["params"]), {"paged", "cursor"})
+
+    def test_clean_up_goes_with_the_admin_password(self):
+        """The service limits how many removals one sender may ask for in an hour, except with the password."""
+        gone = notify.WebPushException("Push failed: 410", response=mock.Mock(status_code=410))
+        _, _, post = self.run_main([sub(FCM + "a"), sub("https://attacker.example/x")], self.fail_for(FCM + "a", gone))
+        self.assertEqual(post.call_count, 2)
+        for c in post.call_args_list:
+            self.assertEqual(c.kwargs["headers"], notify.AUTH)
 
     # ---- the note the backup run reads, so nobody is alerted twice (pipeline/plan.py) ----
     def test_a_finished_send_is_noted(self):

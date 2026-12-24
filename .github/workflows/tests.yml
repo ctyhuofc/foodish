@@ -28,6 +28,7 @@ jobs:
         run: node --test tests/*.test.mjs
       - name: Workflow plans for every schedule
         run: |
-          for c in "17 10 * * *" "47 11 * * *" "23 13 * * *" "45 21 * * *" "5 9 * * 0"; do
+          # every time daily.yml lists, read from the file itself so this can't fall behind it
+          grep -oE 'cron: "[^"]+"' .github/workflows/daily.yml | cut -d'"' -f2 | while read -r c; do
             python pipeline/plan.py --event schedule --schedule "$c"
           done

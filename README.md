@@ -16,6 +16,7 @@ foodish/
 │   │                      fills missing websites from chain branches, brand_sites.json and Overture Maps
 │   ├── overture.py        Overture Maps places: websites OpenStreetMap is missing (needs duckdb)
 │   ├── scrape.py          daily: reads their websites, extracts deals, publishes deals.json
+│   ├── robots.py          reads each site's robots.txt (which pages robots may open)
 │   ├── llm.py             the AI step (Claude or Grok API — your choice)
 │   ├── pages.py           daily: search-friendly deal pages + sitemap.xml
 │   ├── health.py          daily: health check shown on each GitHub run's Summary
@@ -123,9 +124,15 @@ Re-run step 4 whenever `worker/worker.js` changes.
 
 **Deal tips by the service instead of email (optional):** the app's "A deal we missed?" form opens the visitor's email app (`TIPS: "email"` in `site/config.js`). To collect tips in the service instead, set `TIPS: "service"` there **and** turn the service's tip box on: Cloudflare → Workers & Pages → **foodish-api** → Settings → Variables and Secrets → Add → type **Secret**, name `TIPS_ENABLED`, value `1` → Deploy. (Pick *Secret*, not *Text*: re-running step 4 keeps secrets but clears text variables.) Until then the service answers "not found" to tips, so nobody can fill its free daily storage allowance with junk.
 
-**How alerts work:** the bell button and the "Get deal alerts" section offer (a) "while Foodish is open, ping me when I walk near a deal that's on now" and (b) a daily ~4 pm "deals near you today" push. On iPhone, push only works after the visitor taps Share → **Add to Home Screen** (an Apple rule); the app tells them this.
+**How alerts work:** the bell button and the "Get deal alerts" section offer (a) "while Foodish is open, ping me when I walk near a deal that's on now" (one notification for everything newly within 400 m, following the "Include big chains" switch and the "only these kinds" box) and (b) a daily ~4 pm "deals near you today" push. On iPhone, push only works after the visitor taps Share → **Add to Home Screen** (an Apple rule); the app tells them this.
 
 The service only stores sign-ups that point at a real browser push service (Google for Chrome, Android, Samsung Internet and other Chromium browsers; Mozilla for Firefox; Microsoft for Edge on Windows; Apple for Safari and iPhone) with proper keys, so a fake sign-up can't hold up everyone else's alert. The daily send also tries each subscriber on its own (10 seconds each, 10 minutes in all), removes junk and expired sign-ups, and ends its log with a line like `120 subscribers · 95 alerts sent · 2 expired removed · 1 skipped (bad sign-up) · 1 failed (Timeout 1)`. The step only turns red when there were alerts to send and none got through (usually a wrong `VAPID_PRIVATE_KEY`).
+
+**Limits that keep the service inside Cloudflare's free plan** (50 storage calls per request, 1,000 new or changed stored items a day; checked against Cloudflare's documentation in Dec 2026):
+- The robot reads the sign-up list in pages of 500, so the list works at any length. (It used to take one storage call per sign-up. By Cloudflare's documented limit that stops working at about the 50th sign-up, and then nobody gets an alert.)
+- Sign-ups are only accepted from the Foodish app's own address, one sender gets 30 tries an hour, and at most 5,000 sign-ups are stored (`MAX_SIGNUPS` in `worker/worker.js`: raise it when the real number gets near). Someone refused sees the app's usual "Couldn't set up daily alerts right now. Please try again later."
+- The hourly count lives in the service's memory, not in storage: nothing about a visitor's address is kept, and it stops one computer looping, not a determined attacker with many addresses. Cloudflare's own limit of 1,000 new items a day still applies on a day like that.
+- If the robot can't read the list, its message says whose problem it is: "check ADMIN_TOKEN and API_URL" for a wrong password or address, "a problem of its own" when the service or its storage is having trouble (it tries three times first).
 
 ### Reviewing submitted deals
 Only when deal tips go to the service (`TIPS_ENABLED` above):
@@ -167,11 +174,13 @@ Run the tests: `python -m unittest discover -s tests && node --test tests/*.test
 - **Getting them onto foodish.ca:** nothing to do. www.foodish.ca is this repo's `site/` folder, published by GitHub Pages (`.github/workflows/pages.yml`) after every daily run, so the pages, `sitemap.xml` and `robots.txt` go live with the deals.
 - After they're live, add the site in [Google Search Console](https://search.google.com/search-console) and submit `https://www.foodish.ca/sitemap.xml`.
 - Need to rebuild just the pages? Actions → *Foodish daily update* → Run workflow → task `pages`.
-- Each run's **Summary** page on GitHub (Actions → the run) shows a short health check: deals published, % of websites read, the big chains we can't read, AI usage this month, and hand-added deals the robot now finds itself.
+- Each run's **Summary** page on GitHub (Actions → the run) shows a short health check: deals published, % of websites read, the big chains we can't read, AI usage this month (with a warning if the month's budget is used up, or will be at the pace so far), how many deals come from websites the robot couldn't confirm today, and hand-added deals the robot now finds itself.
 - Hosting somewhere other than foodish.ca? Set the GitHub variable `SITE_URL`.
 
 ## Notes
 - Times are Edmonton time. Alberta has stayed on UTC-6 year-round since November 2026, so the UTC times in `daily.yml` now land at the same local time all year. The app and the robot use that fixed offset, because many phones' time-zone data still expect a November clock change.
 - If the AI step stops working (a bad or replaced key, no credit), the daily run now turns **red** and GitHub emails you, with the fix in the error message. Deals already on the site are kept.
+- If the month's AI budget (`MONTHLY_LLM_CALLS`) is used up, the run that used the last of it turns **red** once, so you hear about it. Until the 1st, websites that change keep their old deals; the runs are green again with a yellow warning. To keep reading that month, raise the variable (Settings → Secrets and variables → Actions → Variables).
+- A deal's "last seen on their site" date only moves on when the robot has read the site or found its page unchanged. The app adds "May be out of date" to a deal after 30 days without that.
 - Deals the robot can't re-confirm for 14 days (site down/changed) are dropped automatically. Hand-added deals with a `valid_until` date expire on their own.
 - The starter data is 4 real Edmonton wing nights reported in August 2026; the Canadian Brewhouse and Brewsters ones appear once step 3 has located their branches.

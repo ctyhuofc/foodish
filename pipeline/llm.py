@@ -179,4 +179,7 @@ def extract_deals(name, url, text, city="Edmonton", region="Alberta"):
                 unreadable = e
                 continue
             raise
-    raise unreadable or LLMError("AI busy: gave up after 3 tries")
+    # Out of tries, and not with two unreadable replies (that is raised above). One unreadable reply and then
+    # a busy AI says nothing about the page: it used to be filed as "this page confuses the AI" and paused
+    # for days. A busy AI is tried again tomorrow.
+    raise LLMError("AI busy: gave up after 3 tries")

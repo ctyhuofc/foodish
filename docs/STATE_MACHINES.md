@@ -9,11 +9,11 @@ changes it, and the test that pins it down. If you're changing behaviour, change
 | 2 | Website lifecycle (one site, one daily run) | `pipeline/site_state.py`, used by `pipeline/scrape.py` | `tests/test_site_state.py` |
 | 3 | Run plan (what a workflow run does) | `pipeline/plan.py`, used by `.github/workflows/daily.yml` | `tests/test_plan.py` |
 | 4 | Robot health (is the robot broken?) | `pipeline/health.py --gate` (last workflow step) | `tests/test_plan.py` |
-| 5 | App data loading | `site/app.js` `setLoad()` / `load()` | browser check (see below) |
-| 6 | App location | `site/app.js` `setLocation()` | browser check |
-| 7 | Alerts | rule: `site/app-state.js` `alertsState()`; applied by `site/app.js` `syncAlertsBadge()`; `worker/worker.js` | `tests/app-state.test.mjs`, browser check |
-| 8 | Filters ↔ address bar | `site/app-state.js` `parseLink()` / `buildLink()`, used by `site/app.js` `readLinkFilters()`, `onPopState()`, `writeLinkFilters()` | `tests/app-state.test.mjs`, browser check |
-| 9 | City (which city's deals are showing) | `site/app.js` `setCity()`; list in `cities.json` | `tests/test_cities.py`, browser check |
+| 5 | App data loading | `site/app.js` `setLoad()` / `load()`; which records can be drawn: `site/app-state.js` `usableData()` | `tests/app.test.mjs`, `tests/app-state.test.mjs`, browser check (see below) |
+| 6 | App location | `site/app.js` `setLocation()` | `tests/app.test.mjs`, browser check |
+| 7 | Alerts | rules: `site/app-state.js` `alertsState()`, `alertsMessage()`, `nearbyAlert()`; applied by `site/app.js` `syncAlertsBadge()`, `checkNearby()`; `worker/worker.js` | `tests/app-state.test.mjs`, `tests/app.test.mjs`, browser check |
+| 8 | Filters ↔ address bar | `site/app-state.js` `parseLink()` / `buildLink()` / `cityFromLink()`, used by `site/app.js` `readLinkFilters()`, `onPopState()`, `writeLinkFilters()` | `tests/app-state.test.mjs`, `tests/app.test.mjs`, browser check |
+| 9 | City (which city's deals are showing) | `site/app.js` `setCity()`; list in `cities.json` | `tests/test_cities.py`, `tests/app.test.mjs`, browser check |
 | 10 | Look (Daylight or Blue Hour) | `site/sky.js` `lookAt()`, applied by `site/app.js` `applyLook()` | `tests/sky.test.mjs`, browser check |
 | 11 | Status line (the one line under the count) | `site/app-state.js` `statusLine()`, shown by `site/app.js` `renderStatus()` | `tests/app-state.test.mjs`, browser check |
 | 12 | Smaller app machines: chosen day, panels, map card, list expanders, submit form, daily-alert sign-up | `site/app-state.js` + `site/app.js` (see below) | `tests/app-state.test.mjs`, browser check |
@@ -29,16 +29,17 @@ Run everything: `python -m unittest discover -s tests && node --test tests/*.tes
 ## 1. Deal timing
 
 The rule every screen, page and alert uses to decide whether a deal counts. **The rules are data**:
-`spec/deal-states.json` lists the states and 33 worked examples; the Python and browser versions must
-both pass every one, so they can't drift. Any other app that reads `data/deals.json` (such as a
+`spec/deal-states.json` lists the states, 77 worked examples, and 103 examples of how a value is read;
+the Python and browser versions must both pass every one, so they can't drift. A third test puts the same
+20,000 deals, sensible and nonsense, through both and fails on the first different answer. Any other app that reads `data/deals.json` (such as a
 partner app) should follow the same file. `deals.json` links to it under `rules`.
 
 ```mermaid
 stateDiagram-v2
     direction LR
+    [*] --> on_now: last night's late deal still running (e.g. 9 pm–2 am), if last night was inside its dates
     [*] --> expired: valid_until < today
     [*] --> upcoming: valid_from > today
-    [*] --> on_now: yesterday's late deal still running (e.g. 9 pm–2 am)
     [*] --> not_today: doesn't run this weekday
     [*] --> scheduled: another day, no time given
     [*] --> all_day: runs today, no start/end time
@@ -48,6 +49,20 @@ stateDiagram-v2
 ```
 
 - A deal with only an end time ("lunch until 4 pm") is taken to start 4 hours before it ends, no later than 11:00 (`start_of()` / `startOf()`). Before that it is `later`, not `on_now`.
+- **"Until midnight"** (an end of `00:00` with no start) ends at the end of that day, so it runs from 11:00
+  to midnight. It used to be read as ending at the day's first minute, which made it `ended` all day.
+- **A night belongs to the date it starts on.** A 9 pm–2 am deal with `valid_until` 31 Dec is still `on_now`
+  at 1 am on 1 Jan (it used to turn `expired` at midnight, mid-party: Vancouver's "New Year's Countdown",
+  9 pm–12:30 am, was a live example in Dec 2026). One with `valid_from` the 16th is not on at 1 am on the 16th.
+- **Odd values are read one way, written down once** (`reading` in the spec). A time is `H:MM` or `HH:MM`
+  in plain digits; a date is text beginning `YYYY-MM-DD` (a time after it is left off); `days` is a list
+  of whole numbers 0–6. A time or date that isn't in that form is ignored, as if it were missing. A `days`
+  value that can't be read at all (`"Wed"`, `3`, `["Wed"]`) means the deal is shown on **no** day: "every
+  day" would advertise a Wednesday deal all week. Nothing in either version throws on an odd value.
+  Before this the two disagreed on about one odd deal in nine (text instead of a list crashed the app's
+  list but ran "every day" for alerts; `true` was Monday in Python only; an invisible character around a
+  time was read by one side and not the other). `scrape.py` refuses hand-added deals with these mistakes
+  before they are published; this is the second line of defence.
 - `all_day` is **never** "on now": we don't know the restaurant's hours. (Before this change the
   app showed all-day deals as "on now" at 2 am.) On a picked day with no time, a deal with no times is also
   `all_day`, so it lands under "All day", not as a blank-time "Daytime" row.
@@ -118,6 +133,14 @@ change. New AI instructions are tried at once. A page whose deal words disappear
 day, and one that can't be loaded still counts toward "gone". In Nov and Dec 2026 about 240 such sites
 used 40% of the month's AI calls, the budget ran out mid-month, and no changed website was read until the 1st.
 
+**"Last seen on their site".** Each published deal carries `verified_at`, and the app adds "May be out
+of date: last seen on their site …" once that is 30 days old. It is the last day the robot *knew* what the
+site said (`seen_at` on the cache entry, `site_state.last_seen()`): the outcomes in `SEEN_TODAY`, which are
+`unchanged`, `extracted` and `no_deals`. A site that is only waiting (changed but not read yet, paused, or
+not loading) keeps its old date. Until Dec 2026 the date moved on whenever the page loaded, read or not,
+so the note could never appear for a deal the robot hadn't re-read. Entries saved before `seen_at` existed
+start from the last day their page loaded.
+
 **One website, several restaurants.** `scrape.group_sites()` decides what is read and whose deals they are.
 A website with one business (a chain included: same name or brand) is read once and filed under its
 domain, as always. A website shared by different restaurants (a restaurant group, an airport, a campus) is
@@ -162,9 +185,21 @@ before the deals file is built, so a failure while publishing can't throw away p
 such a page's read status is `too slow` or `too large`. No more pages of a site are opened after 90 s on it.
 Only public web addresses are opened: a link or redirect to a private or local address (127.0.0.1, 10.x, 169.254.169.254, `localhost`)
 is `address not allowed`; redirects are followed one at a time, at most 5 (`too many redirects`), each checked and its robots.txt asked.
+A local address in disguise counts too (`2130706433` and `0x7f.1` both mean 127.0.0.1: `numeric_host()`), and after
+connecting, the address the answer really came from is checked again, because a name can be made to answer "public"
+when it is checked and "local" a moment later when it is used.
+**robots.txt** is read the way the standard (RFC 9309) says, by `pipeline/robots.py`: `*` and `$` in rules are
+understood, the most specific rule wins (Allow on a tie), only rules for FoodishBot or for everyone apply, and a file
+saved from Windows Notepad (which starts with an invisible mark) is read whole. Python's built-in reader, used until
+Dec 2026, did none of that. On 400 live sites with deals, 159 use `*` or `$`; the change altered the answer for one
+address (a PDF menu its site asks robots not to open).
 A robots.txt that answers with a server error or is too slow, twice in a row, means "don't read this site today" (`robots.txt unavailable`,
 the internet's standard RFC 9309); none at all (an answer in the 400s) or more than 5 redirects allows everything. These sites are `unreachable`, not `blocked`:
 their deals are kept, and go after 14 days as usual.
+A PDF menu is read by a separate copy of the script that gets no secrets and is stopped after 30 s (reading a PDF is
+pure computing, which a time limit inside the same program can't interrupt).
+A site that has moved to a new name has its deal pages opened at the new name (`moved_to` in the report); a link to
+a part of the page already open (`#specials` on a one-page site) isn't opened again.
 JavaScript-only pages open in a separate, sandboxed browser that gets no secrets and is stopped after 60 s. A website or an AI deal the robot can't make sense of is
 skipped for the day (the site counts as unreachable, the deal is dropped); it doesn't stop the city. Cached deals whose `valid_until` has passed are now
 dropped when publishing; they used to linger until the website changed.
@@ -196,8 +231,8 @@ and 6 am Edmonton time. The 3.5-hour limit is for days the exact trigger misses:
 latest send is 7:45 pm in Edmonton (6:45 pm Vancouver, 8:45 or 9:45 pm Toronto); later than that,
 the day is skipped. A manual `notify` or `all` always sends, whatever the note says.
 
-Search pages and the health summary run on every run. An unknown cron or task is an error, not a
-silent no-op (a time `daily.yml` used to list, `RETIRED` in `plan.py`, does nothing). `tests/test_plan.py` checks the table against a copy of the old workflow logic and that
+Search pages and the health summary run on every run. An unknown cron, task or event is an error, not a
+silent no-op or a full run (only `schedule` and `workflow_dispatch` are planned) (a time `daily.yml` used to list, `RETIRED` in `plan.py`, does nothing). `tests/test_plan.py` checks the table against a copy of the old workflow logic and that
 `daily.yml` and `SCHEDULES` list the same crons.
 
 ## 4. Robot health
@@ -207,28 +242,65 @@ silent no-op (a time `daily.yml` used to list, `RETIRED` in `plan.py`, does noth
 run turns red and GitHub emails the owner, with the fix in the error. Before this, a run with a dead
 AI key still showed a green tick (that happened every day from 22 Oct to 8 Nov 2026).
 
+Two more ways a run could read nothing and stay green are now red too: almost no website loading
+(under a quarter of a city's 20+ sites, when about 80% is normal: the robot's own connection), and the AI
+failing 10 times in a row with differently worded errors (`AIBreaker`, `ANY_ERROR_LIMIT`; before, only
+3 identical errors in a row stopped it, and a failed connection words itself differently each time).
+
+`healthy` → `budget used up` → `healthy` on the 1st. The month's AI budget (`MONTHLY_LLM_CALLS`, one for
+all cities) is written into each report (`ai_month`). The run that uses the last of it turns red **once**,
+saying nothing new is read until the 1st and how to raise the limit. Later runs that month make no AI
+calls, so they are green with a yellow warning instead of a daily email. The Summary says the same at
+the top of each city, warns from the 5th of the month if the pace so far would use the budget up early,
+and counts the deals that come from websites not confirmed today. In Nov and Dec 2026 the budget ran out
+mid-month and every run stayed green for two weeks. Today's own limit (`MAX_LLM_CALLS` per city per run)
+is not this: a new city waits on it for a few days, and that isn't a broken robot.
+
 ## 5–8, 11–12. The app (`site/app.js`, rules in `site/app-state.js`)
 
 | Machine | States | Changes via | Notes |
 |---|---|---|---|
-| Data | `loading` → `ready` \| `error`; `error` → `loading` | `setLoad()` | Retry button; retries when back online or when the tab reopens; a failed refresh keeps the deals already shown; "last checked … over a day ago" when deals are 36 h+ old. Each `load()` is numbered and only the newest may show its result. While there are no deals for the shown city (switching city, or a failed first load) the list, street, categories and map card are empty: another city's deals are never shown |
-| Location | `locating` → `precise` \| `last_known` \| `default` \| `away` | `setLocation()` | The location label is derived from the state. `away` = we know where the visitor is, but it's far from the shown city, so distances are from its centre. A second tap while `locating` does nothing; if the browser never answers, it falls back after 20 s (a position that arrives later still counts). The nearby-watch goes through `applyPosition()` too, but only for the first precise fix or a move of more than 150 m |
-| Alerts | `off` \| `on` \| `blocked` (derived, never stored twice) | `AS.alertsState()` → `syncAlertsBadge()` | `blocked` = the visitor asked for alerts but the browser now refuses; nearby-watch stops. The "blocked" note under the switches comes and goes with the browser setting (`AS.alertsMessage()`); other notes stay. One change at a time: a double tap doesn't start a second sign-up |
+| Data | `loading` → `ready` \| `error`; `error` → `loading` | `setLoad()` | Retry button; retries when back online or when the tab reopens; a failed refresh keeps the deals already shown; "last checked … over a day ago" when deals are 36 h+ old. Each `load()` is numbered and only the newest may show its result. While there are no deals for the shown city (switching city, or a failed first load) the list, street, categories and map card are empty: another city's deals are never shown. A download that hasn't finished after 20 s has stalled: it ends as a failed load ("it took too long", with Try again), so later refreshes aren't refused while it hangs. Records the app can't draw (a deal whose `days` isn't a list, a place with no position…) are left out by `AS.usableData()` and the rest are shown; if drawing still fails, the deals already on screen stay (or the failed-load message shows), never a blank page. The reason shown is always one of our own ("error 503", "unexpected reply", "network error"), never the browser's error text. A tab left open and in view asks again once the deals are 20 h old, at most hourly, and shows the "over a day ago" note when it becomes true |
+| Location | `locating` → `precise` \| `last_known` \| `default` \| `away` | `setLocation()` | The location label is derived from the state. `away` = we know where the visitor is, but it's far from the shown city, so distances are from its centre. A second tap while `locating` does nothing; if the browser never answers, it falls back after 20 s (a position that arrives later still counts). The nearby-watch goes through `applyPosition()` too, but only for the first precise fix or a move of more than 150 m. On opening with location already allowed, the list is drawn from the last spot (or the city centre) straight away and moves when the fix arrives |
+| Alerts | `off` \| `on` \| `blocked` (derived, never stored twice) | `AS.alertsState()` → `syncAlertsBadge()` | `blocked` = the visitor asked for alerts but the browser now refuses; nearby-watch stops. The "blocked" note under the switches comes and goes with the browser setting (`AS.alertsMessage()`); other notes stay. One change at a time: a double tap doesn't start a second sign-up. The "blocked" note also stays for a visitor refused on their very first tap (nothing is switched on yet, so the state is `off`): it goes when the browser allows notifications. When notifications are allowed again, the nearby-watch restarts without a reload. "Near a deal" sends ONE notification per position fix for every deal newly within 400 m (`AS.nearbyAlert()`), follows the "Include big chains" switch and the "only these kinds" box, and never announces a deal twice in a day |
 | Submit | `idle` → `sending` → `sent` \| `error`; or `email` (tips go by email) | `setSubmit()` | Send is off only while `sending`; the words are in `AS.submitView()` |
-| Filters | in the address bar | `AS.parseLink()` (one reader, used on opening and on back/forward) / `AS.buildLink()` (one writer) | `?city=toronto&cat=wings&day=3&now=1&view=map&km=1&q=tacos`: shareable, and opens the app in that state. Back/forward puts all of it back (city, category, day, on-now-only, search, distance, view). Map, day and category are back-button steps; search and distance just update the address. `?look=day` / `?look=night` previews a look and is never saved. Unknown values are ignored |
+| Filters | in the address bar | `AS.parseLink()` (one reader, used on opening and on back/forward) / `AS.buildLink()` (one writer) | `?city=toronto&cat=wings&day=3&now=1&view=map&km=1&q=tacos`: shareable, and opens the app in that state. Back/forward puts all of it back (city, category, day, on-now-only, search, distance, view). Map, day and category are back-button steps; search and distance just update the address. `?look=day` / `?look=night` previews a look and is never saved. Unknown values are ignored. The city is written when it was chosen (link or picker) and whenever the address says anything else, in every city alike, so a copied "wings" link opens the same city for whoever gets it; the plain address with nothing chosen stays plain ("Foodish, wherever you are"). Because the app writes the city itself, each address it writes carries a note in the browser's history entry (`AS.linkNote()`: which city, and whether it was chosen); reload, a restored tab and back/forward read it (`AS.cityFromLink()`), so a city nobody chose is never mistaken for a link. A city in an address with no note (a link opened fresh, a bookmark) is a choice |
 | Status line | `error` > `loading` > `note` > `stale` > `none` | `AS.statusLine()` → `renderStatus()` (the only writer of `#status`) | Most important wins: a failed load with nothing to show (with Try again), then "Loading…" with nothing to show, then a location note ("Location is off, so…"), then "last checked over a day ago". A location note lasts until the next locate or a precise fix |
 | Chosen day | `null` (today, live) \| 0–6 (a schedule) | `AS.normalizeDay()`, at the top of `render()` | A chosen day that has become today (open past midnight, or another city's clock) turns back into the live today view |
 | On now only | `?now=1` hides later and all-day deals | `state.onNow` | A "Showing only what's on now. Show everything" button turns it off |
 | Panels | `null` \| `city` \| `search` | `setPanel()` | One open at a time. Escape closes it and returns to its button; a click elsewhere closes the city picker. The search row opens when a search is in the address |
 | Map card | a place selected \| none \| dismissed | `state.sel`, `state.selDismissed` | Desktop opens the card for the first place on now, unless the visitor closed it (close button or a click on the map). Choosing a place, or changing city, category, day or distance, lets it open again |
 | List expanders | "Details" and "Show more" choices | `resetList()` | Reset together on a new city, category or day, and on back/forward (not on an in-page jump such as a street building). Tapping a building whose row isn't shown yet opens the shortened lists first |
-| Daily-alert sign-up | switch on + browser signed up \| switch on + sign-up lost | `reconcilePush()` on opening | If the browser lost its sign-up (site data cleared, expired) while alerts are allowed, it signs up again quietly; if that fails nothing is shown and the next open tries again |
+| Daily-alert sign-up | switch on + browser signed up \| switch on + sign-up lost | `reconcilePush()` on opening | If the browser lost its sign-up (site data cleared, expired) while alerts are allowed, it signs up again quietly; if that fails nothing is shown and the next open tries again. Waiting for the service worker is limited to 10 s: if it never becomes ready, the switch goes back to off with "Couldn't set up daily alerts", and both switches work again (they used to stay dead for the visit) |
+
+**Map view on a wide screen.** On phones and tablets (under 1024 px) the map view takes the page and
+hides the list, count and footer. A wide screen always shows the list beside the map, whatever the
+address says: a shared `?view=map` link opened on a laptop, or a tablet turned sideways, keeps
+everything (the hiding rule in `styles.css` is inside `@media (max-width: 1023px)`).
+
+**Offline copy.** `sw.js` asks the network first and uses the saved copy when there is no connection,
+and also when the host answers "try later" (429) or with a server error (500 and up). Other answers
+(a 404, a map tile from another site) are passed on as they are.
+
+**The app in tests.** `tests/app.test.mjs` runs the real `app.js` in a pretend browser
+(`tests/pretend-browser.mjs`: blank elements, a clock and timers the test controls, a fetch the test
+answers). It has no layout or CSS, so how things look still needs the browser check.
 
 Debug in the browser console: `__foodish.state`, `__foodish.alertsState()`, `__foodish.statusLine({...})`, `__foodish.setPanel("city")`.
 
 Alert subscriptions (worker): `subscribed` → `unsubscribed` (visitor turns it off) or `expired`
 (`notify.py` removes it when the push service answers 404/410). Admin endpoints stay locked unless
 `ADMIN_TOKEN` is set.
+
+A sign-up is `refused` (nothing stored) when it doesn't come from the app's own address (403), when
+that sender has had 30 tries this hour (429), when 5,000 are already stored (503), or when it isn't a
+real browser sign-up (400). Signing up again with nothing changed is accepted without a new write.
+What the service answers says whose problem it is: 4xx for the sender's, 503 for its own (storage
+trouble); it used to say "400 bad request" for both. `notify.py` reads the list in pages
+(`GET /subscriptions?paged=1`, then `&cursor=…` until the cursor is empty), tries a page three times,
+and also accepts the one plain list an older copy of the service sends. If a later page can't be
+read, the people already read still get their alert; with nothing sent, the day doesn't count as
+done and the backup run tries again (section 3).
 
 ## 9. City
 
@@ -238,7 +310,7 @@ data file, the centre, the clock and the labels together. The cities are data: `
 ```mermaid
 stateDiagram-v2
     direction LR
-    [*] --> from_link: ?city=vancouver (locked)
+    [*] --> from_link: ?city=vancouver opened fresh (locked)
     [*] --> last_used: the city used last time
     [*] --> default_city: first visit
     last_used --> by_location: visitor is within 100 km of another city
@@ -250,6 +322,11 @@ stateDiagram-v2
 
 - **Locked** (link or picker): the visitor's location no longer switches the city. If they're far from
   it, the location state is `away` and distances are measured from that city's centre.
+- **A link, or just the address the app wrote?** The app puts the city in the address whenever a filter
+  is there (machine 8). Reloading that address, or coming back to it with Back, is not `from_link`:
+  the history entry's note says whether the city was chosen, and an unchosen city goes on following
+  the visitor (`last_used --> by_location`). Before, Vancouver and Toronto regulars who had never
+  picked a city were locked to it on the next reload.
 - Visitors more than 100 km from every city stay on the current one and are told Foodish isn't in
   their area yet.
 - The robot treats cities independently: the run plan (machine 3) is decided per city from that city's

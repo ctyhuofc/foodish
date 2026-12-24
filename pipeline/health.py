@@ -7,7 +7,8 @@ Reads each city's cache/report.json (written by scrape.py) and deals.json. No ex
     python pipeline/health.py --gate [cities]  exit 1 if the robot is broken (last workflow step)
 
 It answers: how many deals went out, which big chains we can't read (most locations lost),
-how much AI was used, and which hand-added deals are now duplicated by the robot.
+how much AI was used (and whether the month's budget is used up, or about to be), how many deals come
+from websites nobody has re-read since they changed, and which hand-added deals are now duplicated by the robot.
 """
 from __future__ import annotations
 
@@ -40,6 +41,37 @@ def price_num(p):
     return float(m.group()) if m else None
 
 
+MANY_SITES, FEW_READ_PERCENT = 20, 25  # a city with 20+ websites where under a quarter loaded: the robot's own trouble
+
+
+def month_budget(report: dict) -> dict | None:
+    """The month's AI budget as of this report: {"month", "used", "limit", "spent", "resumes"}, or None for a
+    report from before the budget was written into it. It is one budget for all cities (MONTHLY_LLM_CALLS)."""
+    m = report.get("ai_month")
+    try:
+        used, limit = int(m["used"]), int(m["limit"])
+        first = dt.date.fromisoformat(m["month"] + "-01")
+    except (TypeError, KeyError, ValueError):
+        return None
+    resumes = (first + dt.timedelta(days=32)).replace(day=1)
+    return {"month": m["month"], "used": used, "limit": limit, "spent": limit > 0 and used >= limit,
+            "resumes": f"{resumes.day} {resumes:%b}"}
+
+
+def budget_ran_out_today(report: dict) -> str | None:
+    """The run that used the last of the month's AI budget: said once, in red, so it isn't a silent stop.
+    (In Nov and Dec 2026 the budget ran out mid-month and every run kept its green tick for two weeks.)
+    Later runs that month make no AI calls, so they aren't red again; they carry a warning instead."""
+    b = month_budget(report)
+    if not b or not b["spent"] or not report.get("ai_calls"):
+        return None
+    return (f"This month's AI budget is used up ({b['used']:,} of {b['limit']:,} calls, all cities together). "
+            f"Websites that change from now on keep their old deals, and nothing new is read until {b['resumes']}. "
+            "To keep reading this month, raise the variable MONTHLY_LLM_CALLS: repo Settings → Secrets and variables "
+            "→ Actions → Variables (more calls cost more with your AI provider). Otherwise there is nothing to do: "
+            "this message comes once, on the day the budget runs out.")
+
+
 def gate(report: dict, today: set[str]) -> str | None:
     """Is the robot broken? Returns what's wrong (and how to fix it), or None if it's working.
     `today` holds the dates that count as today (scrape.py stamps its report with the runner's UTC date).
@@ -47,9 +79,16 @@ def gate(report: dict, today: set[str]) -> str | None:
     if report.get("date") not in today:
         return (f"Today's deal refresh didn't finish (the latest report is from {report.get('date', 'never')}). "
                 "Open this run's 'Scrape deals' step to see the error.")
+    status = report.get("status_counts") or {}
+    sites, read = sum(status.values()), status.get(ss.READ_OK, 0)
+    if sites >= MANY_SITES and read * 100 < sites * FEW_READ_PERCENT:
+        # normally about 80% load; next to none means the trouble is on the robot's side, not the restaurants'
+        return (f"Almost no website could be read today ({read} of {sites}), so nothing new was picked up. That usually "
+                "means GitHub's connection or the robot itself had trouble, not the restaurants. Deals already on the "
+                "site are kept. If tomorrow's run is red too, open this run's 'Scrape deals' step to see the errors.")
     stopped = report.get("ai_stopped")
     if not stopped:
-        return None
+        return budget_ran_out_today(report)
     low = stopped.lower()
     if "401" in stopped or "x-api-key" in low or "authentication" in low or "llm_api_key" in low:
         fix = ("The AI key in GitHub isn't valid (it was probably replaced or deleted). Create a key at "
@@ -72,7 +111,36 @@ def check_gate(which: list[cities.City]) -> None:
         for p in problems:
             print(f"::error title=Foodish robot needs attention::{p}")
         sys.exit(1)
+    spent = next((b for b in (month_budget(json.loads(c.report.read_text())) for c in which) if b and b["spent"]), None)
+    if spent:  # the red run was the day it ran out; after that a yellow note on each run, no email
+        print(f"::warning title=AI budget used up for {spent['month']}::{spent['used']:,} of {spent['limit']:,} AI calls "
+              f"are used. Changed websites keep their old deals until {spent['resumes']} (or until MONTHLY_LLM_CALLS is raised).")
+        print(f"Today's refresh ran for {', '.join(c.name for c in which)}, but nothing new was read: the month's AI budget is used up.")
+        return
     print(f"Robot is healthy for {', '.join(c.name for c in which)}: today's refresh ran and the AI step worked.")
+
+
+def budget_lines(report: dict) -> list[str]:
+    """The month's AI budget for all cities: used up (and until when), or on course to run out early."""
+    b = month_budget(report)
+    if not b:
+        return []
+    line = f"- **AI budget, all cities ({b['month']}):** {b['used']:,} of {b['limit']:,} calls"
+    if b["spent"]:
+        return [line + f" · ⚠️ **used up: nothing new is read until {b['resumes']}**. Changed websites keep their old "
+                       "deals. To read them sooner, raise the GitHub variable `MONTHLY_LLM_CALLS`."]
+    try:  # at this month's pace so far, does it last?
+        day = dt.date.fromisoformat(report["date"])
+        first = day.replace(day=1)
+        days_in_month = ((first + dt.timedelta(days=32)).replace(day=1) - first).days
+        if report["date"][:7] == b["month"] and day.day >= 5 and b["used"] > 0:
+            runs_out = -(-b["limit"] * day.day // b["used"])  # the day of the month the limit is reached, rounded up
+            if runs_out <= days_in_month:
+                line += (f" · ⚠️ at this pace it runs out around {runs_out} {day:%b}; after that nothing new is read "
+                         f"until {b['resumes']}")
+    except (KeyError, ValueError, TypeError):
+        pass
+    return [line]
 
 
 def summary(city: cities.City) -> list[str]:
@@ -98,10 +166,21 @@ def summary(city: cities.City) -> list[str]:
         parts = [f"{oc[k]} {label}" for k, label in labels if oc.get(k)]
         lines.append(f"- **Sites:** {', '.join(parts) or 'none'}")
         waiting = {k: oc.get(k, 0) for k in ss.RETRY_TOMORROW}
+        budget = month_budget(report)
         if any(waiting.values()):
-            why = {"deferred_budget": "AI limit reached", "ai_error": "AI error", "deferred_ai_stopped": "AI stopped"}
-            lines.append("- ⚠️ **Waiting for tomorrow (old deals kept):** "
+            spent = bool(budget and budget["spent"])
+            limit = "the month's AI budget is used up" if spent else "today's AI limit reached" if budget else "AI limit reached"
+            why = {ss.DEFERRED_BUDGET: limit, ss.AI_ERROR: "AI error", ss.DEFERRED_AI_STOPPED: "AI stopped"}
+            only_budget = not (waiting[ss.AI_ERROR] or waiting[ss.DEFERRED_AI_STOPPED])
+            when = f"until {budget['resumes']}" if spent and only_budget else "for tomorrow"
+            lines.append(f"- ⚠️ **Waiting {when} (old deals kept):** "
                          + ", ".join(f"{n} ({why.get(k, k)})" for k, n in waiting.items() if n))
+        # deals whose website changed, or couldn't be read, since the robot last knew what it said
+        not_seen = {k for k, v in sites.items() if v.get("outcome") not in ss.SEEN_TODAY}
+        unsure = sum(1 for d in data["deals"] if str(d.get("id", "")).rpartition("-")[0] in not_seen)
+        if unsure:
+            lines.append(f"- **Deals not confirmed today:** {unsure} of {len(data['deals'])} come from websites that changed "
+                         "or couldn't be read since the robot last read them (the app shows “May be out of date” after 30 days)")
         if oc.get(ss.DEFERRED_AI_BACKOFF):  # not a problem with the robot: a few pages the AI can't make sense of
             lines.append(f"- **Paused after an unreadable AI reply (old deals kept, tried again in a few days):** "
                          f"{oc[ss.DEFERRED_AI_BACKOFF]}")
@@ -119,6 +198,7 @@ def summary(city: cities.City) -> list[str]:
             lines.append(f"- **AI calls this month ({month}):** {used}")
         except Exception:  # noqa: BLE001
             pass
+    lines += budget_lines(report)
 
     # Biggest losses: unreadable sites ranked by how many of the city's locations they cover
     failing = sorted(((v.get("locations", 0), k, v.get("status")) for k, v in sites.items()

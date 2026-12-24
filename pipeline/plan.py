@@ -96,6 +96,11 @@ def decide(event: str, schedule: str = "", task: str = "", *, restaurants_empty:
                         f"morning: the 4 am trigger already refreshed deals {deals_age_hours:.1f} h ago")
         return Plan(restaurants_empty, True, False, "backup: the morning refresh hadn't run" if role == BACKUP else "morning: refresh deals")
 
+    if event != "workflow_dispatch":
+        # Only a schedule or a run started by hand (or by the exact-time trigger) is planned. Anything else
+        # used to count as a manual "all": a push trigger added one day would have re-read every website
+        # and sent alerts on every change to the code.
+        raise ValueError(f"Unknown event {event!r}: pipeline/plan.py plans 'schedule' and 'workflow_dispatch' runs only")
     task = (task or "all").strip().lower()
     if task not in TASKS:
         raise ValueError(f"Unknown task {task!r}: choose one of {', '.join(TASKS)}")
@@ -108,13 +113,13 @@ def _facts(city: cities.City) -> dict:
     facts = {"restaurants_empty": True, "deals_age_hours": None}
     try:
         facts["restaurants_empty"] = not json.loads(city.restaurants.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         pass
     try:
         g = dt.datetime.fromisoformat(json.loads(city.deals.read_text())["generated_at"])
         facts["deals_age_hours"] = (dt.datetime.now(dt.timezone.utc) - g).total_seconds() / 3600
-    except (OSError, ValueError, KeyError):
-        pass
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # no file, or one whose date can't be read (not text, no time zone): age unknown, so it is refreshed
     return facts
 
 
