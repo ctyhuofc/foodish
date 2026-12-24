@@ -185,6 +185,7 @@ before the deals file is built, so a failure while publishing can't throw away p
 such a page's read status is `too slow` or `too large`. No more pages of a site are opened after 90 s on it.
 Only public web addresses are opened: a link or redirect to a private or local address (127.0.0.1, 10.x, 169.254.169.254, `localhost`)
 is `address not allowed`; redirects are followed one at a time, at most 5 (`too many redirects`), each checked and its robots.txt asked.
+A cookie a site sets while redirecting is sent back on the next step, as a browser does, and forgotten when that download ends.
 A local address in disguise counts too (`2130706433` and `0x7f.1` both mean 127.0.0.1: `numeric_host()`), and after
 connecting, the address the answer really came from is checked again, because a name can be made to answer "public"
 when it is checked and "local" a moment later when it is used.
@@ -198,9 +199,12 @@ the internet's standard RFC 9309); none at all (an answer in the 400s) or more t
 their deals are kept, and go after 14 days as usual.
 A PDF menu is read by a separate copy of the script that gets no secrets and is stopped after 30 s (reading a PDF is
 pure computing, which a time limit inside the same program can't interrupt).
-A site that has moved to a new name has its deal pages opened at the new name (`moved_to` in the report); a link to
+A site that has moved to a new name has its deal pages opened at the new name (`moved_to` in the report); one that only sends us from
+http to https, or to www, hasn't moved, and its pages keep the addresses they are listed under; a link to
 a part of the page already open (`#specials` on a one-page site) isn't opened again.
-JavaScript-only pages open in a separate, sandboxed browser that gets no secrets and is stopped after 60 s. A website or an AI deal the robot can't make sense of is
+JavaScript-only pages open in a separate, sandboxed browser that gets no secrets and is stopped after 60 s. The browser waits up to 25 s for the page
+to stop talking to its server; one that never does (tracking, chat widgets) is read as it stands if it shows at least 300 characters, and otherwise
+couldn't be drawn today. A website or an AI deal the robot can't make sense of is
 skipped for the day (the site counts as unreachable, the deal is dropped); it doesn't stop the city. Cached deals whose `valid_until` has passed are now
 dropped when publishing; they used to linger until the website changed.
 

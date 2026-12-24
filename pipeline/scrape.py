@@ -240,13 +240,17 @@ def download(url, limit, want=lambda r: True, deadline=FETCH_SECONDS, clock=time
     is opened (check_address), and `robots(url)` (from get(): None, or why not) is asked about each new one."""
     start = clock()
     lookup = lookup or (_lookup if opener is None else None)
+    # Cookies a site sets while sending us on, for this one download only. Some sites answer a first visit with
+    # "here is a cookie, now load the page again"; without it sent back they go round until "too many redirects".
+    cookies = requests.cookies.RequestsCookieJar()
     for hop in range(MAX_REDIRECTS + 1):
         check_address(url, lookup)
         if hop and robots and robots(url):
             raise FetchStopped(robots(url))
         if clock() - start > deadline:
             raise FetchStopped(TOO_SLOW)
-        r = (opener or requests.get)(url, headers=HEADERS, timeout=TIMEOUTS, stream=True, allow_redirects=False)
+        r = (opener or requests.get)(url, headers=HEADERS, timeout=TIMEOUTS, stream=True, allow_redirects=False,
+                                     cookies=cookies)
         peer = connected_to(r)
         if peer and not public_ip(peer):
             # The name was checked above, but it is looked up a second time to connect, and a hostile name
@@ -255,6 +259,7 @@ def download(url, limit, want=lambda r: True, deadline=FETCH_SECONDS, clock=time
             r.close()
             raise FetchStopped(ADDRESS_NOT_ALLOWED)
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+            cookies.update(getattr(r, "cookies", None) or {})  # (a test's stand-in answer may carry none)
             r.close()
             url = urljoin(url, r.headers["location"])
             continue
@@ -537,7 +542,7 @@ def render_page(url, sandbox):
     """In the separate copy: open `url` in Chromium and write its HTML to stdout (nothing if over PAGE_BYTES).
     The browser runs in Chromium's sandbox, can't download files, doesn't run the site's service worker,
     and every request it makes passes browser_may_load() first."""
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError as GaveUpWaiting, sync_playwright
     with sync_playwright() as p:
         try:
             b = p.chromium.launch(chromium_sandbox=sandbox, env=browser_env())
@@ -547,7 +552,16 @@ def render_page(url, sandbox):
             ctx = b.new_context(user_agent=UA, accept_downloads=False, service_workers="block")
             ctx.route("**/*", lambda route: route.continue_() if browser_may_load(route.request.url) else route.abort())
             pg = ctx.new_page()
-            pg.goto(url, timeout=25000, wait_until="networkidle")
+            try:
+                pg.goto(url, timeout=25000, wait_until="networkidle")
+            except GaveUpWaiting:
+                # "networkidle" waits for the page to stop talking to its server, and some never do: behind the
+                # filter above, a tracking request can go on for good without reporting back (A&W, Pizza 73
+                # and Taco Bell had drawn their pages, Dec 2026, and were thrown away after the 25 s). A page
+                # that has drawn by then is kept. One still showing under 300 characters (the line read_site()
+                # draws for an empty shell) fails as before: handed back, it would be read as "no deals".
+                if len(visible_text(pg.content())) < 300:
+                    raise
             html = pg.content().encode("utf-8", "replace")
         finally:
             b.close()
@@ -837,9 +851,11 @@ def read_site(site, info, clock=time.monotonic):
     _full_text[listed] = pages[0][1][:200_000]
     # A site that has moved sends us on to its new name. Its links are on the new name, so they are read
     # from there; judged against the old one, every link looked like another website and none was opened.
-    site = LANDED.get(site, site)
-    if domain(site) != domain(pages[0][0]):
-        info["moved_to"] = site
+    # Only for a new name: being sent from http to https, or to www, is the same site, and its pages keep
+    # the addresses they were filed under yesterday (or every such site would look changed to the AI check).
+    landed = LANDED.get(site, site)
+    if domain(landed) != domain(site):
+        info["moved_to"] = site = landed
     pdfs = pdf_links(home, site)
     for link in candidate_links(home, site):
         if clock() - started > SITE_SECONDS:  # a slow site: what we have is enough for today

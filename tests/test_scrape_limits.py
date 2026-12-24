@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 import threading
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -212,6 +213,35 @@ class Browser(unittest.TestCase):
             self.assertEqual(scrape._render("https://a.ca/", True)[0], None)
         with mock.patch.object(scrape, "_render_cmd", lambda url, sandbox: ok):
             self.assertEqual(scrape._render("https://a.ca/", True), ("<p>hi</p>", 0))
+
+    def draw(self, html):
+        """What render_page() hands back for a page that has this HTML but never stops talking to its server.
+        Playwright is a fake (it isn't installed where the tests run): its goto() gives up waiting for quiet,
+        as the real one does after 25 s."""
+        class GaveUpWaiting(Exception):
+            pass
+        api = types.ModuleType("playwright.sync_api")
+        api.TimeoutError = GaveUpWaiting
+        api.sync_playwright = mock.MagicMock()
+        browser = api.sync_playwright.return_value.__enter__.return_value.chromium.launch.return_value
+        page = browser.new_context.return_value.new_page.return_value
+        page.goto.side_effect = GaveUpWaiting("Timeout 25000ms exceeded.")
+        page.content.return_value = html
+        out = io.TextIOWrapper(io.BytesIO())
+        with mock.patch.dict(sys.modules, {"playwright": types.ModuleType("playwright"), "playwright.sync_api": api}), \
+             mock.patch.object(sys, "stdout", out):
+            scrape.render_page("https://a.ca/", True)
+        return out.buffer.getvalue().decode()
+
+    def test_a_drawn_page_that_never_goes_quiet_is_kept(self):
+        # Pizza 73, A&W and Taco Bell had drawn their pages (Dec 2026), but a tracking request on each never
+        # reported back, so the wait for quiet ran out after 25 s and the drawn page was thrown away, every day.
+        drawn = "<html><body><h1>Pizza place</h1>" + "<p>Happy Hour Monday to Friday 3-6pm: $5 draft beer</p>" * 10 + "</body></html>"
+        self.assertEqual(self.draw(drawn), drawn)
+        # Still an empty shell when the wait runs out: that isn't the page, so the copy fails as before and the
+        # site reads "needs a browser" (its saved deals are kept) instead of "no deals".
+        with self.assertRaisesRegex(Exception, "Timeout 25000ms"):
+            self.draw("<html><body><div id='app'></div><p>Loading…</p></body></html>")
 
 
 TEXT = "### PAGE: https://wings{n}.example/\nWing Wednesday: 59¢ wings all day"

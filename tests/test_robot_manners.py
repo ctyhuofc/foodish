@@ -299,6 +299,22 @@ class WhichPagesAreOpened(unittest.TestCase):
         self.assertEqual(info["moved_to"], "https://newwingplace.ca/")
         self.assertIn("Whyte Avenue", scrape._full_text["https://wingplace.ca/"])   # still filed under the listed address
 
+    def test_a_site_sent_on_to_https_or_www_keeps_its_pages_under_the_listed_address(self):
+        # Nearly every site listed as http:// answers "go to https://". That is the same site, not a move: its
+        # pages keep the labels they had yesterday, so an unchanged site isn't sent to the AI again.
+        home = self.FILLER + "<a href='/specials'>Specials</a>"
+        def get(url):
+            if url == "http://wingplace.ca/":
+                scrape.LANDED[url] = "https://www.wingplace.ca/"    # what get() notes when the site sends us on
+                return home
+            return "<p>Wing Wednesday: 59¢ wings all day</p>"
+        self.addCleanup(scrape.LANDED.clear)
+        info = {}
+        with mock.patch.object(scrape, "get", get), mock.patch.object(scrape.time, "sleep"):
+            text = scrape.read_site("http://wingplace.ca/", info)
+        self.assertIn("### PAGE: http://wingplace.ca/specials\n", text)
+        self.assertNotIn("moved_to", info)
+
     def test_get_notes_where_the_page_really_came_from(self):
         def opener(url, **kw):
             r = requests.Response()
