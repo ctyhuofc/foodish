@@ -100,15 +100,89 @@ class BackOff(unittest.TestCase):
 class NothingNew(unittest.TestCase):
     """A page that looks changed every day but never says anything new is read weekly, not daily."""
     WINGS = {"title": "Wing night", "days": [3], "start": None, "end": None, "price": "59¢"}
+    PINTS = {"title": "Pints", "days": [5], "start": "15:00", "end": "18:00", "price": "$5"}
+    # a pizza place with a special for each day of the week; the robot keeps six deals of a site
+    WEEK = [{"title": f"Day {day} special", "days": [day], "start": "11:00", "end": "23:30", "price": "$8.95"} for day in range(7)]
 
-    def test_same_deals_ignores_wording_and_order(self):
-        pints = {"title": "Pints", "days": [5], "start": "15:00", "end": "18:00", "price": "$5"}
+    @staticmethod
+    def read(entry, found, today, pv=4):
+        """What scrape.py does with a site's saved entry once the AI has read it and found these deals."""
+        quiet = ss.nothing_new(entry.get("quiet"), ss.no_new_deals(entry, found, pv), pv, today)
+        after = {**entry, "known": ss.remember(entry, found, pv), "pv": pv, "deals": found}
+        after.pop("quiet", None)
+        if quiet:
+            after["quiet"] = quiet
+        return after
+
+    def test_no_new_deals_ignores_wording_and_order(self):
         reworded = {**self.WINGS, "title": "Wing Wednesday", "description": "All day"}
-        self.assertTrue(ss.same_deals([self.WINGS, pints], [pints, reworded]))
-        self.assertTrue(ss.same_deals([], None))
-        self.assertFalse(ss.same_deals([self.WINGS], [{**self.WINGS, "price": "69¢"}]))
-        self.assertFalse(ss.same_deals([self.WINGS], [self.WINGS, pints]))
-        self.assertFalse(ss.same_deals([self.WINGS], []))
+        self.assertTrue(ss.no_new_deals({"deals": [self.WINGS, self.PINTS]}, [self.PINTS, reworded], 4))
+        self.assertTrue(ss.no_new_deals({"deals": [self.WINGS, self.PINTS]}, [reworded], 4))  # one fewer isn't news either
+        self.assertTrue(ss.no_new_deals({"deals": []}, [], 4))
+        self.assertTrue(ss.no_new_deals({}, [], 4))
+        self.assertFalse(ss.no_new_deals({"deals": [self.WINGS]}, [{**self.WINGS, "price": "69¢"}], 4))
+        self.assertFalse(ss.no_new_deals({"deals": [self.WINGS]}, [self.WINGS, self.PINTS], 4))
+        self.assertFalse(ss.no_new_deals({}, [self.WINGS], 4))
+
+    def test_seven_daily_specials_with_a_different_six_each_read_are_paused_after_three_reads(self):
+        # Classico Louie's Pizza, Toronto, Dec 2026: 19 AI reads in 13 days, 19 different answers, nothing new on the page
+        entry = self.read({}, self.WEEK[:6], "2026-12-01")              # days 0-5: all new
+        entry = self.read(entry, self.WEEK[1:], "2026-12-02")           # days 1-6: day 6 is new
+        self.assertNotIn("quiet", entry)
+        entry = self.read(entry, self.WEEK[2:] + self.WEEK[:1], "2026-12-03")  # days 2-6 and 0: day 0 was seen two reads ago
+        self.assertEqual(entry["quiet"], {"pv": 4, "count": 1})
+        entry = self.read(entry, self.WEEK[3:] + self.WEEK[:2], "2026-12-04")
+        entry = self.read(entry, self.WEEK[:3] + self.WEEK[4:], "2026-12-05")
+        self.assertEqual(entry["quiet"], {"pv": 4, "count": 3, "until": "2026-12-12"})
+        self.assertEqual(step(entry=entry, today="2026-12-06"), ss.Step(ss.DEFERRED_NOTHING_NEW, ss.KEEP))
+
+    def test_a_deal_never_seen_here_starts_the_count_again_and_the_rest_stay_remembered(self):
+        entry = self.read({}, [self.WINGS], "2026-12-01")
+        entry = self.read(entry, [self.WINGS], "2026-12-02")
+        entry = self.read(entry, [self.WINGS], "2026-12-03")
+        self.assertEqual(entry["quiet"]["count"], 2)
+        entry = self.read(entry, [self.WINGS, self.PINTS], "2026-12-04")  # pints are new here
+        self.assertNotIn("quiet", entry)
+        entry = self.read(entry, [self.WINGS], "2026-12-05")  # wings alone: seen before
+        self.assertEqual(entry["quiet"], {"pv": 4, "count": 1})
+
+    def test_deals_vanishing_from_a_site_that_had_them_is_a_change(self):
+        # one bad AI answer mustn't start hiding a restaurant: "no deals" where there were some is never "nothing new"
+        entry = self.read({}, [self.WINGS], "2026-12-01")
+        entry = self.read(entry, [self.WINGS], "2026-12-02")
+        self.assertFalse(ss.no_new_deals(entry, [], 4))
+        entry = self.read(entry, [], "2026-12-03")
+        self.assertNotIn("quiet", entry)
+        self.assertEqual(self.read(entry, [], "2026-12-04")["quiet"], {"pv": 4, "count": 1})  # none before, none now: nothing new
+        self.assertEqual(self.read(entry, [self.WINGS], "2026-12-04")["quiet"], {"pv": 4, "count": 1})  # back, and seen before
+
+    def test_new_ai_instructions_start_the_memory_afresh(self):
+        entry = self.read({}, [self.WINGS], "2026-12-01")
+        entry = self.read(entry, [self.PINTS], "2026-12-02")
+        self.assertTrue(ss.no_new_deals(entry, [self.WINGS], 4))
+        self.assertFalse(ss.no_new_deals(entry, [self.WINGS], 5))  # found under the old instructions, two reads ago
+        self.assertTrue(ss.no_new_deals(entry, [self.PINTS], 5))   # the read before still counts, as it always has
+        entry = self.read(entry, [self.PINTS], "2026-12-03", pv=5)
+        self.assertEqual(entry["quiet"], {"pv": 5, "count": 1})
+        self.assertEqual(entry["known"]["pv"], 5)
+        self.assertFalse(ss.no_new_deals(entry, [self.WINGS], 5))
+
+    def test_an_entry_saved_before_the_memory_existed_works(self):
+        saved = {**SEEN, "deals": [self.WINGS, self.PINTS], "quiet": {"pv": 4, "count": 2}}
+        self.assertTrue(ss.no_new_deals(saved, [self.WINGS], 4))
+        self.assertFalse(ss.no_new_deals(saved, [self.WEEK[0]], 4))
+        entry = self.read(saved, [self.WINGS], "2026-12-03")  # the first read starts the memory, from what was saved and what was found
+        self.assertEqual(entry["quiet"], {"pv": 4, "count": 3, "until": "2026-12-10"})
+        self.assertTrue(ss.no_new_deals(entry, [self.PINTS], 4))
+
+    def test_the_memory_holds_the_40_most_recent_different_deals(self):
+        entry = {}
+        for n in range(45):
+            entry = self.read(entry, [{**self.WINGS, "price": f"${n}"}], "2026-12-01")
+        entry = self.read(entry, [{**self.WINGS, "price": "$44"}], "2026-12-01")  # seen again: remembered once
+        self.assertEqual(len(entry["known"]["deals"]), 40)
+        self.assertTrue(ss.no_new_deals(entry, [{**self.WINGS, "price": "$5"}], 4))
+        self.assertFalse(ss.no_new_deals(entry, [{**self.WINGS, "price": "$4"}], 4))  # the 41st back: forgotten
 
     def test_three_reads_in_a_row_with_nothing_new_start_a_weeks_pause(self):
         note = ss.nothing_new(None, True, 4, "2026-12-01")

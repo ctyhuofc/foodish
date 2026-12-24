@@ -1619,7 +1619,8 @@ def run_city(city, args):
                     breaker.success()
                     kept = [x for x in (clean_or_drop(d, sites[k]["url"], text, city_today) for d in raw) if x]
                     # a page that changes every day without anything new is read weekly (site_state.nothing_new)
-                    quiet = ss.nothing_new(entry.get("quiet"), ss.same_deals(entry.get("deals"), kept[:6]), PROMPT_VERSION, TODAY)
+                    quiet = ss.nothing_new(entry.get("quiet"), ss.no_new_deals(entry, kept[:6], PROMPT_VERSION), PROMPT_VERSION, TODAY)
+                    entry["known"] = ss.remember(entry, kept[:6], PROMPT_VERSION)  # the deals this site has had: what "new" is measured against
                     entry.pop("ai_fail", None)
                     entry.pop("quiet", None)
                     if quiet:

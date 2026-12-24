@@ -91,7 +91,7 @@ stateDiagram-v2
     [*] --> deferred_ai_stopped: AI already failed 3× the same way this run
     [*] --> deferred_budget: AI call limit used up
     [*] --> deferred_ai_backoff: same text got an unreadable AI reply before (pause not over)
-    [*] --> deferred_nothing_new: text changed again, but the last 3 AI reads found the same deals (read weekly)
+    [*] --> deferred_nothing_new: text changed again, but the last 3 AI reads found no deal that is new here (read weekly)
     [*] --> extracted: AI read it (deals replaced)
     [*] --> ai_error: AI call failed
     deferred_budget --> [*]: retried tomorrow
@@ -134,13 +134,24 @@ the old way (before Dec 2026) are swapped for the new kind the first time the te
 (`keep_fingerprint()`), so the switch itself sends nothing to the AI.
 
 **Pages that change without saying anything new** (a date, a rotating banner). After each AI read,
-`site_state.nothing_new()` notes on the site's cache entry (`quiet`) how many reads in a row found the same
-deals as the read before: same days, hours, prices and dates (`same_deals()`; wording is ignored). After
-3 in a row, `next_step()` gives `deferred_nothing_new` for 7 days: the old deals stay, no AI call. Then the
-site is read once; still nothing new, another 7 days; something new, and it is back to being read on every
-change. New AI instructions are tried at once. A page whose deal words disappear is still cleared the same
-day, and one that can't be loaded still counts toward "gone". In Nov and Dec 2026 about 240 such sites
-used 40% of the month's AI calls, the budget ran out mid-month, and no changed website was read until the 1st.
+`site_state.nothing_new()` notes on the site's cache entry (`quiet`) how many reads in a row found no deal
+that is new at this site. After 3 in a row, `next_step()` gives `deferred_nothing_new` for 7 days: the old
+deals stay, no AI call. Then the site is read once; still nothing new, another 7 days; something new, and it
+is back to being read on every change. New AI instructions are tried at once. A page whose deal words
+disappear is still cleared the same day, and one that can't be loaded still counts toward "gone". In Nov and
+Dec 2026 about 240 such sites used 40% of the month's AI calls, the budget ran out mid-month, and no changed
+website was read until the 1st.
+
+"New at this site" (`no_new_deals()`): a deal is its days, hours, price and dates (`shapes()`; wording is
+ignored), and it is new if it was not in the read before nor in any earlier read under the same AI
+instructions. The entry remembers those (`known`, kept by `remember()`: the 40 most recent different deals;
+new AI instructions start it afresh; it is kept when something new is found, only the count starts again).
+An entry saved before `known` existed starts it at its next read, from its saved deals. Finding no deals where
+there were some is always a change, so one bad answer can't start a pause; no deals where there were none is
+nothing new. Until Dec 2026 "nothing new" meant "the same list as the read before", and the AI's list is
+rarely the same twice: a pizza place with a special for each day of the week has seven, the robot keeps six,
+and the AI kept a different six each read. Such sites were never paused: replaying 4 to 16 Dec 2026, 95 sites
+gave three answers running with nothing new and were read again the next day.
 
 **"Last seen on their site".** Each published deal carries `verified_at`, and the app adds "May be out
 of date: last seen on their site …" once that is 30 days old. It is the last day the robot *knew* what the
