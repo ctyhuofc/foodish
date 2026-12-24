@@ -91,7 +91,7 @@ stateDiagram-v2
     [*] --> deferred_ai_stopped: AI already failed 3× the same way this run
     [*] --> deferred_budget: AI call limit used up
     [*] --> deferred_ai_backoff: same text got an unreadable AI reply before (pause not over)
-    [*] --> deferred_nothing_new: text changed again, but the last 3 AI reads found no deal that is new here (read weekly)
+    [*] --> deferred_nothing_new: text changed again, but the last 3 AI reads found no deal that is new here (read weekly, or less often with no deals)
     [*] --> extracted: AI read it (deals replaced)
     [*] --> ai_error: AI call failed
     deferred_budget --> [*]: retried tomorrow
@@ -99,7 +99,7 @@ stateDiagram-v2
     ai_error --> deferred_ai_backoff: the reply was unreadable (pause 3 days, then 14)
     deferred_ai_stopped --> [*]: retried tomorrow
     deferred_ai_backoff --> [*]: retried when the pause ends, or at once if the text changes
-    deferred_nothing_new --> [*]: read again when the week is over
+    deferred_nothing_new --> [*]: read again when the pause is over
 ```
 
 Before the outcome, each site gets a read status (`sites.<domain>.status` in the report): `ok`, `removed by request`,
@@ -152,6 +152,16 @@ nothing new. Until Dec 2026 "nothing new" meant "the same list as the read befor
 rarely the same twice: a pizza place with a special for each day of the week has seven, the robot keeps six,
 and the AI kept a different six each read. Such sites were never paused: replaying 4 to 16 Dec 2026, 95 sites
 gave three answers running with nothing new and were read again the next day.
+
+**A site with no deals waits longer each time.** About 900 sites have prices and deal words on their pages
+but the AI has never found a deal there, and each was read again every 7 days for ever. When a read finds no
+deals and nothing new, the pause is 7 days the first time (after 3 such reads in a row), then 14, then 28,
+and 28 from then on (`QUIET_DAYS_MOST`); `nothing_new()` works it out from the count. A deal found there, or
+new AI instructions, starts it again from the beginning. So a restaurant that has never had a deal and then
+posts its first can take up to 28 days to appear. A site that has deals always waits 7 days, so its deals'
+"last seen" date never gets near the 30 days at which the app says "May be out of date". The report still
+calls the day the pause ends `weekly_until`, whatever the wait, and the health summary's line for these sites
+reads "Read every 1 to 4 weeks, not daily".
 
 **"Last seen on their site".** Each published deal carries `verified_at`, and the app adds "May be out
 of date: last seen on their site …" once that is 30 days old. It is the last day the robot *knew* what the

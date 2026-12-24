@@ -20,7 +20,7 @@ Outcomes                what it means                                         sa
   deferred_ai_backoff   the AI couldn't make sense of this same text before,    kept; retried after a pause
                         so it isn't asked again until the pause is over         (or at once if the text changes)
   deferred_nothing_new  the text changed again, but the last few AI reads of    kept; read again once a week
-                        this site found no deal it hadn't had before
+                        this site found no deal it hadn't had before            (with no deals: after 2, then 4 weeks)
 
 "Retried tomorrow" works because the new text's fingerprint is only saved once the AI has read it.
 A site whose text keeps getting an unreadable AI reply would be retried (and paid for) every day, forever;
@@ -30,7 +30,8 @@ Some pages look changed every day without saying anything new: a "Best sellers" 
 different order on each visit, a date, a rotating banner. Each "change" used to cost an AI call, every day
 (in Nov-Dec 2026 about 240 such sites used 40% of the AI budget, which ran out mid-month). `nothing_new()`
 counts AI reads in a row that found no deal that is new at this site ("quiet" on the site's entry); after
-QUIET_AFTER of them the site is read once every QUIET_DAYS instead.
+QUIET_AFTER of them the site is read once every QUIET_DAYS instead, and a site with no deals at all less
+and less often (QUIET_DAYS_MOST).
 
 "New at this site" is `no_new_deals()`: a deal the AI hasn't given for this site before ("known" on the entry,
 kept by `remember()`). Until Dec 2026 it meant "not the same list as the read before", and the AI's list is
@@ -70,6 +71,12 @@ BACKOFF_DAYS = (3, 14)
 # deal that is new at this site, it is read once every QUIET_DAYS instead of on every change.
 QUIET_AFTER = 3
 QUIET_DAYS = 7
+# A site where the AI finds no deals at all waits twice as long after each further read with nothing new:
+# 7, then 14, then this many days, and never more. (About 900 sites have prices and deal words on their pages
+# and have never had a deal; read every 7 days for ever, they were about half of the AI reads still being
+# made in a replay of 4 to 16 Dec 2026.) A site that has deals always waits QUIET_DAYS: longer, and its
+# deals' "last seen" date would near the 30 days at which the app says "May be out of date".
+QUIET_DAYS_MOST = 28
 # How many different deals a site's entry remembers having had ("known"); the oldest are forgotten first.
 KNOWN_MOST = 40
 
@@ -179,17 +186,20 @@ def remember(entry: dict, found: list, prompt_version: int) -> dict:
     return {"pv": prompt_version, "deals": list(latest_first)[:KNOWN_MOST][::-1]}
 
 
-def nothing_new(previous: dict | None, same: bool, prompt_version: int, today: str) -> dict | None:
+def nothing_new(previous: dict | None, same: bool, prompt_version: int, today: str, has_deals: bool = True) -> dict | None:
     """The "quiet" note to save on a site's entry after the AI has read it. `same`: the AI found no deal that
     is new at this site (no_new_deals). A read that found something new clears the note (None). After QUIET_AFTER
     reads in a row with nothing new the note gets "until": no AI read before that day, unless the AI
-    instructions change. When the pause is over the site is read again; still nothing new, another pause."""
+    instructions change. When the pause is over the site is read again; still nothing new, another pause.
+    `has_deals`: the AI found deals this time. With none, each pause is twice the one before, up to
+    QUIET_DAYS_MOST; with deals it is always QUIET_DAYS."""
     if not same:
         return None
     count = ((previous or {}).get("count", 0) if (previous or {}).get("pv") == prompt_version else 0) + 1
     note = {"pv": prompt_version, "count": count}
     if count >= QUIET_AFTER:
-        note["until"] = (dt.date.fromisoformat(today) + dt.timedelta(days=QUIET_DAYS)).isoformat()
+        wait = QUIET_DAYS if has_deals else min(QUIET_DAYS * 2 ** (count - QUIET_AFTER), QUIET_DAYS_MOST)
+        note["until"] = (dt.date.fromisoformat(today) + dt.timedelta(days=wait)).isoformat()
     return note
 
 

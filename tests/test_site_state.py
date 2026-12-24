@@ -107,7 +107,7 @@ class NothingNew(unittest.TestCase):
     @staticmethod
     def read(entry, found, today, pv=4):
         """What scrape.py does with a site's saved entry once the AI has read it and found these deals."""
-        quiet = ss.nothing_new(entry.get("quiet"), ss.no_new_deals(entry, found, pv), pv, today)
+        quiet = ss.nothing_new(entry.get("quiet"), ss.no_new_deals(entry, found, pv), pv, today, has_deals=bool(found))
         after = {**entry, "known": ss.remember(entry, found, pv), "pv": pv, "deals": found}
         after.pop("quiet", None)
         if quiet:
@@ -197,6 +197,26 @@ class NothingNew(unittest.TestCase):
         self.assertEqual(step(entry=paused, today="2026-12-10").action, ss.CALL_AI)  # the pause is over
         # read again after the pause, still nothing new: another week
         self.assertEqual(ss.nothing_new(note, True, 4, "2026-12-10")["until"], "2026-12-17")
+
+    def test_a_site_with_no_deals_waits_7_then_14_then_28_days_and_never_more(self):
+        # about 900 sites have prices and deal words but the AI has never found a deal there: each was read every week for ever
+        entry = self.read(self.read({}, [], "2026-12-01"), [], "2026-12-02")
+        for today, until in (("2026-12-03", "2026-12-10"), ("2026-12-10", "2026-12-24"), ("2026-12-24", "2027-01-21"),
+                             ("2027-01-21", "2027-02-18"), ("2027-02-18", "2027-03-18")):
+            entry = self.read(entry, [], today)
+            self.assertEqual(entry["quiet"]["until"], until, today)
+            self.assertEqual(step(entry=entry, today=until).action, ss.CALL_AI)
+        self.assertEqual(entry["quiet"]["count"], 7)
+        self.assertNotIn("quiet", self.read(entry, [self.WINGS], "2027-03-18"))  # a deal at last: read on every change again
+        self.assertEqual(self.read(entry, [], "2027-03-18", pv=5)["quiet"], {"pv": 5, "count": 1})  # new AI instructions: from the start
+
+    def test_a_site_with_deals_waits_7_days_every_time(self):
+        # longer, and its deals' "last seen" date would near the 30 days at which the app says "May be out of date"
+        entry = self.read(self.read({"deals": [self.WINGS]}, [self.WINGS], "2026-12-01"), [self.WINGS], "2026-12-02")
+        for today, until in (("2026-12-03", "2026-12-10"), ("2026-12-10", "2026-12-17"), ("2026-12-17", "2026-12-24"),
+                             ("2026-12-24", "2026-12-31"), ("2026-12-31", "2027-01-07")):
+            entry = self.read(entry, [self.WINGS], today)
+            self.assertEqual(entry["quiet"]["until"], until, today)
 
     def test_something_new_clears_the_note(self):
         note = ss.nothing_new({"pv": 4, "count": 2}, False, 4, "2026-12-03")

@@ -133,6 +133,17 @@ class Runs(unittest.TestCase):
             self.assertEqual(self.wings_day(day, found=[])[0], {"wings.example": ss.DEFERRED_NOTHING_NEW}, day)
         self.assertEqual(len(self.asked), 3)
 
+    def test_a_site_with_no_deals_waits_7_then_14_then_28_days_and_never_more(self):
+        for day in ("2026-12-01", "2026-12-02", "2026-12-03"):
+            self.assertEqual(self.wings_day(day, found=[])[0], {"wings.example": ss.EXTRACTED}, day)
+        for last_day_waiting, read_on in (("2026-12-09", "2026-12-10"), ("2026-12-23", "2026-12-24"), ("2027-01-20", "2027-01-21"),
+                                          ("2027-02-17", "2027-02-18")):
+            self.assertEqual(self.wings_day(last_day_waiting, found=[])[0], {"wings.example": ss.DEFERRED_NOTHING_NEW}, last_day_waiting)
+            self.assertEqual(self.wings_day(read_on, found=[])[0], {"wings.example": ss.EXTRACTED}, read_on)
+        self.assertEqual(len(self.asked), 7)  # 7 AI calls in 80 days, not 14
+        report = json.loads(self.city.report.read_text())["sites"]["wings.example"]
+        self.assertEqual(report["weekly_until"], "2027-03-18")  # the report's name for "paused until", whatever the wait
+
     def test_a_read_that_finds_something_new_starts_the_count_again(self):
         self.wings_day("2026-12-01")
         self.wings_day("2026-12-02")
