@@ -36,7 +36,9 @@ and less often (QUIET_DAYS_MOST).
 "New at this site" is `no_new_deals()`: a deal the AI hasn't given for this site before ("known" on the entry,
 kept by `remember()`). Until Dec 2026 it meant "not the same list as the read before", and the AI's list is
 rarely the same twice: a pizza place with a special for each day of the week has seven, the robot keeps six,
-and the AI kept a different six on each read. About 100 such sites were never paused and were read every day.
+and the AI kept a different six on each read. Measured by replaying 4 to 16 Dec 2026 through this code: 36
+sites were read by the AI on 10 or more of the 13 days, and 9 with this rule. A site whose answer gives the
+same deal different dates on each read still counts as new every time, and is still read.
 
 "Last seen on their site" (each deal's `verified_at`, which the app turns into "May be out of date" after
 30 days) is the last day the robot KNEW what the site said: an outcome in SEEN_TODAY. A site that is only

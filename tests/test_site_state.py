@@ -125,7 +125,8 @@ class NothingNew(unittest.TestCase):
         self.assertFalse(ss.no_new_deals({}, [self.WINGS], 4))
 
     def test_seven_daily_specials_with_a_different_six_each_read_are_paused_after_three_reads(self):
-        # Classico Louie's Pizza, Toronto, Dec 2026: 19 AI reads in 13 days, 19 different answers, nothing new on the page
+        # The shape of the problem: seven specials, and a different six of them in each answer. (Classico Louie's
+        # Pizza, Toronto, had this shape in Dec 2026 but is still read daily: its answers differ in their dates too.)
         entry = self.read({}, self.WEEK[:6], "2026-12-01")              # days 0-5: all new
         entry = self.read(entry, self.WEEK[1:], "2026-12-02")           # days 1-6: day 6 is new
         self.assertNotIn("quiet", entry)

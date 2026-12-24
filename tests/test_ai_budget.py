@@ -166,7 +166,8 @@ class Runs(unittest.TestCase):
         return self.run_day(day, {"https://wings.example/": text}, found[first:] + found[:first])
 
     def test_seven_daily_specials_with_a_different_six_each_read_are_read_weekly(self):
-        # Classico Louie's Pizza, Toronto: 19 AI reads in 13 days of Dec 2026, a different answer each time, the page the same
+        # The shape of the problem: seven specials, and a different six of them in each answer. (Classico Louie's
+        # Pizza, Toronto, had this shape in Dec 2026 but is still read daily: its answers differ in their dates too.)
         for first, day in enumerate(("2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05")):
             outcomes, cache, deals = self.specials_day(day, first)  # all new; Sunday is new; then 3 with nothing new
             self.assertEqual((outcomes, len(deals)), ({"wings.example": ss.EXTRACTED}, 6), day)
