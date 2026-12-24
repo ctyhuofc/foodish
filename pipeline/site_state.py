@@ -78,6 +78,7 @@ READ_OK = "ok"
 READ_REMOVED = "removed by request"        # listed in data/removed.json
 READ_ROBOTS = "blocked by robots.txt"
 READ_NEEDS_BROWSER = "needs a browser, and there was none today"  # a JavaScript-only page; unreachable today, deals kept
+READ_EMPTY_PAGE = "its page came back nearly empty today"  # a "checking your browser" page at a site read in full before; unreachable today, deals kept
 BLOCKED_READS = (READ_REMOVED, READ_ROBOTS)  # -> outcome BLOCKED, deals cleared at once
 
 

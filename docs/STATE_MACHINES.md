@@ -65,7 +65,9 @@ stateDiagram-v2
   before they are published; this is the second line of defence.
 - `all_day` is **never** "on now": we don't know the restaurant's hours. (Before this change the
   app showed all-day deals as "on now" at 2 am.) On a picked day with no time, a deal with no times is also
-  `all_day`, so it lands under "All day", not as a blank-time "Daytime" row.
+  `all_day`, so it lands under "All day", not as a blank-time "Daytime" row. An "all day" deal the AI saved as
+  "from 00:00" with no end is published with no times (`scrape.site_deals()`), so it is `all_day` as well;
+  midnight to a stated time (a midnight–2 am deal) is a real window and is left alone.
 - **Each city's clock:** deal times are in the deal's own city. Alberta has stayed on UTC-6 and British
   Columbia on UTC-7 year-round since 2026. Many devices' time-zone data still expect a November clock
   change, which would put every "on now" an hour off, so both versions use the fixed offsets
@@ -114,9 +116,16 @@ not as a changed page:
 - a page that JavaScript draws, on a day with no browser to draw it (the browser step failed, or the page
   wouldn't draw): read status `needs a browser, and there was none today` (`READ_NEEDS_BROWSER`). A short plain
   page that shows its deal words is read as it is.
+- a site read in full before, whose home page comes back with next to nothing on it even after the browser drew
+  it (a "checking your browser" page: under 300 characters, no deal text): read status `its page came back nearly
+  empty today` (`READ_EMPTY_PAGE`). A site whose page has always been that short is `no_deals` as before, and one
+  that stays that short for 14 days is then taken at its word.
 - a site read before, whose home page loads but one of its other pages fails in passing (500s, 429, too slow,
   can't connect): read status `one of its pages didn't load (...)`. A page that is gone (404) is just skipped.
-  If it stays broken for 14 days the site is read with what loads.
+  If it stays broken for 14 days the site is read with what loads. The same goes for a restaurant listed on its
+  own page of a bigger website (a pub on a campus site) when that page fails in passing, or its robots.txt can't
+  be read today, and only the website's home page loads: the home page isn't read in its place, as it is for a
+  listed page that is gone (404).
 
 **Has the page changed?** The fingerprint (`scrape.fingerprint()`) is of the page's deal lines whatever
 their order. Ordering sites show a "Best sellers" list, every line a price, in a new order on each visit;
@@ -255,7 +264,7 @@ failing 10 times in a row with differently worded errors (`AIBreaker`, `ANY_ERRO
 all cities) is written into each report (`ai_month`). The run that uses the last of it turns red **once**,
 saying nothing new is read until the 1st and how to raise the limit. Later runs that month make no AI
 calls, so they are green with a yellow warning instead of a daily email. The Summary says the same at
-the top of each city, warns from the 5th of the month if the pace so far would use the budget up early,
+the top of each city (the same total under each: the newest figure of that run), warns from the 5th of the month if the pace so far would use the budget up early,
 and counts the deals that come from websites not confirmed today. In Nov and Dec 2026 the budget ran out
 mid-month and every run stayed green for two weeks. Today's own limit (`MAX_LLM_CALLS` per city per run)
 is not this: a new city waits on it for a few days, and that isn't a broken robot.

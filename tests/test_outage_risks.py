@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pipeline"))
 import cities  # noqa: E402
 import discover  # noqa: E402
+import health  # noqa: E402
 import llm  # noqa: E402
 import scrape  # noqa: E402
 import site_state as ss  # noqa: E402
@@ -256,11 +257,11 @@ class ASiteThatCameBack(CityRuns):
 class AReadThatWasOnlyPartlyThere(CityRuns):
     SHELL = "<html><body><div id='app'></div><p>Loading…</p></body></html>"
 
-    def read_site(self, pages, drawn=None):
+    def read_site(self, pages, drawn=None, site="https://wings.example/"):
         info = {}
         with mock.patch.object(scrape, "get", lambda url: pages.get(url)), mock.patch.object(scrape, "render_js", lambda url: drawn), \
              mock.patch.object(scrape.time, "sleep", lambda s: None):
-            return scrape.read_site("https://wings.example/", info), info
+            return scrape.read_site(site, info), info
 
     def test_a_javascript_page_with_no_browser_today_is_unread_not_empty(self):
         text, info = self.read_site({"https://wings.example/": self.SHELL})
@@ -284,6 +285,47 @@ class AReadThatWasOnlyPartlyThere(CityRuns):
         self.assertEqual((outcome, [d["title"] for d in deals]), (ss.UNREACHABLE, ["Wing night"]))
         self.assertEqual((self.run_day(today=day(1))[0], len(self.asked)), (ss.UNCHANGED, 1))  # and no second AI call
 
+    # What the reader notes when the browser did draw the page and it is still next to nothing: a "checking your
+    # browser" page of 73 characters, which hundreds of sites answered with on 13, 15, 20 and 22 Dec 2026.
+    STUB = {"js_page": True, "home_chars": 73}
+
+    def test_a_nearly_empty_page_for_a_day_keeps_the_sites_deals(self):
+        self.run_day(today=day(-1))
+        outcome, _, deals = self.run_day(text="", facts=self.STUB)
+        self.assertEqual((outcome, [d["title"] for d in deals]), (ss.UNREACHABLE, ["Wing night"]))
+        self.assertEqual(json.loads(self.city.report.read_text())["sites"]["wings.example"]["status"], ss.READ_EMPTY_PAGE)
+        self.assertEqual((self.run_day(today=day(1))[0], len(self.asked)), (ss.UNCHANGED, 1))  # the page is back: nothing to pay
+
+    def test_the_summary_lists_it_with_the_pages_the_browser_couldnt_draw_not_as_an_error(self):
+        self.run_day(today=day(-1))
+        self.run_day(text="", facts=self.STUB)
+        text = "\n".join(health.summary(self.city))
+        self.assertNotIn("Chains we couldn't read", text)  # on a bad morning that list would be 600 sites long
+        self.assertIn("JavaScript-only sites with no readable text:** wings.example", text)
+
+    def test_a_nearly_empty_page_costs_nothing_at_a_site_with_no_deals_either(self):
+        self.run_day(today=day(-1), found=())  # a real page, read by the AI, no deals on it
+        self.assertEqual(self.run_day(text="", facts=self.STUB)[0], ss.UNREACHABLE)
+        self.assertEqual((self.run_day(today=day(1))[0], len(self.asked)), (ss.UNCHANGED, 1))
+
+    def test_a_site_that_is_always_nearly_empty_still_has_no_deals(self):
+        nothing_new = scrape.fingerprint("")
+        nothing_old = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"  # the same, saved before Dec 2026
+        for saved in (nothing_new, nothing_old):
+            self.save_cache({"hash": saved, "pv": llm.PROMPT_VERSION, "ok_at": day(-1), "deals": []})
+            self.assertEqual(self.run_day(text="", facts=self.STUB)[0], ss.UNCHANGED, saved)
+            self.assertEqual(self.cache()["wings.example"]["ok_at"], day())  # read today: it never drifts to "gone"
+
+    def test_a_page_nearly_empty_for_two_weeks_is_taken_at_its_word(self):
+        self.save_cache({"hash": "old", "pv": llm.PROMPT_VERSION, "ok_at": day(-15), "deals": [dict(WING_NIGHT, days=[3])]})
+        outcome, _, deals = self.run_day(text="", facts=self.STUB)
+        self.assertEqual((outcome, deals), (ss.NO_DEALS, []))
+
+    def test_a_short_page_that_isnt_the_restaurants_own_is_still_read_as_no_deals(self):
+        self.run_day(today=day(-1))
+        outcome, _, deals = self.run_day(text="", facts={**self.STUB, "unconfirmed": True})
+        self.assertEqual((outcome, deals), (ss.NO_DEALS, []))
+
     def home_with_specials(self):
         return {"https://wings.example/": HOME.format(more='<a href="/specials">Specials</a><a href="/old-specials">Daily specials</a>'),
                 "https://wings.example/specials": HOME.format(more="<p>Wing Wednesday: 59¢ wings all day</p>")}
@@ -296,6 +338,20 @@ class AReadThatWasOnlyPartlyThere(CityRuns):
             with mock.patch.dict(scrape.REASONS, {"https://wings.example/specials": reason, "https://wings.example/old-specials": "HTTP 404"}):
                 _, info = self.read_site(pages)
             self.assertEqual(info.get("partial"), reason if partial else None, reason)
+
+    def test_the_reader_notes_a_listed_page_that_failed_in_passing(self):
+        # A restaurant listed on its own page of a bigger website (Dewey's at su.ualberta.ca/businesses/deweys).
+        # When that page is gone (404) the home page is read in its place; when it only failed for today, the
+        # home page is not what the restaurant says, and run_city keeps the deals (the tests below).
+        listed, pages = "https://wings.example/locations/whyte", {"https://wings.example/": HOME.format(more="")}
+        for reason, partial in (("timeout", True), ("HTTP 503", True), (scrape.ROBOTS_UNAVAILABLE, True), ("HTTP 404", False)):
+            with mock.patch.dict(scrape.REASONS, {listed: reason}):
+                _, info = self.read_site(pages, site=listed)
+            self.assertEqual((info.get("fallback"), info.get("partial")), (reason, reason if partial else None), reason)
+        # the same page asked for again with its closing slash was read on the second try: nothing is missing
+        with mock.patch.dict(scrape.REASONS, {"https://wings.example": "timeout"}):
+            _, info = self.read_site(pages, site="https://wings.example")
+        self.assertEqual((info.get("fallback"), info.get("partial")), ("timeout", None))
 
     def test_one_page_failing_for_a_day_keeps_the_deals_and_costs_nothing(self):
         self.run_day(today=day(-1))

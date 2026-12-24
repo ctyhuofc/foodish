@@ -829,6 +829,12 @@ def read_site(site, info, clock=time.monotonic):
             info["fallback"] = REASONS.get(site)
             site = root
             home = get(site)
+            if home and not _same_page(root, listed) and (passing_trouble(info["fallback"]) or info["fallback"] == ROBOTS_UNAVAILABLE):
+                # The restaurant's own page only failed for today (too slow, a server error, its robots.txt
+                # couldn't be read), and the home page is another page: the Students' Union's, not Dewey's.
+                # Read as "what the restaurant says today" it deleted Dewey's happy hour twice in Dec 2026.
+                # Marked like a sub-page that didn't load, so run_city keeps the deals of a site read before.
+                info["partial"] = info["fallback"]
     if home and len(visible_text(home)) < 300:
         info["js_page"] = True
         drawn = render_js(site)
@@ -1046,7 +1052,11 @@ def clean_deal(d, site_url, page_text=None, today=None):
         return None
     if vu and vf and vf > vu:
         vf = None
-    description = (d.get("description") or "").strip()[:240] or None
+    description = (d.get("description") or "").strip() or None
+    if description and len(description) > 240:
+        # too long to show: stop at the end of a word and say so with "…" (still 240 at most). It used to be cut
+        # wherever character 240 fell, and was published ending "as the roast can s".
+        description = re.sub(r"\s+\S*$", "", description[:239]) + "…"
     price = (d.get("price") or "").strip()[:12] or None
     price_unit = (d.get("price_unit") or "").strip()[:20] or None
     if names_a_link(f"{title}\n{description or ''}\n{price or ''}\n{price_unit or ''}", site_url):
@@ -1186,8 +1196,10 @@ def names_on_page(name: str, low: str) -> bool:
     plain = _unaccent(name.lower())
     words = [w for w in re.findall(r"[a-z0-9]+", plain.replace("'", "")) if w not in NAME_FILLER and len(w) >= 3]
     page = _unaccent(low).replace("'", "")
+    # The page is tried both ways: with its curly apostrophes dropped (the page's "Von’s" is our "Von's"), and with
+    # them left in, as a list name that has one itself is split there ("L’Abattoir" is looked for as "abattoir").
     if words:
-        return all(re.search(rf"\b{re.escape(w)}", page) for w in words[:3])
+        return any(all(re.search(rf"\b{re.escape(w)}", p) for w in words[:3]) for p in (page.replace("\u2019", ""), page))
     squashed = re.sub(r"[^a-z0-9]", "", plain)
     return bool(squashed) and squashed in re.sub(r"[^a-z0-9]", "", page)
 
@@ -1354,6 +1366,11 @@ def site_deals(sites: dict, cache: dict, city_today: str, places: list[str]):
                 twin["restaurant_ids"] += [x for x in ids if x not in twin["restaurant_ids"]]
                 continue
             d = {kk: vv for kk, vv in d.items() if kk != "applies_to"}
+            if d.get("start") == "00:00" and not d.get("end"):
+                # "Happy hour all day on Tuesdays", which the AI sometimes writes as "from 00:00, no end". Published
+                # like that it was ON NOW "until close" from the first minute of the day, while the place is shut.
+                # With no times it is an all-day deal. From midnight to a stated time (to 2 am) is left as it is.
+                d["start"] = None
             d.update(id=f"{k}-{i}", restaurant_ids=ids, verified_at=ss.last_seen(cache[k]))
             first.setdefault(says, []).append((k, d))
             deals.append(d)
@@ -1529,6 +1546,7 @@ def run_city(city, args):
     calls = changed = failed = 0
     breaker = ss.AIBreaker()
     stale_before = (dt.date.today() - dt.timedelta(days=STALE_DAYS)).isoformat()
+    nothing = (fingerprint(""), hashlib.sha256(b"").hexdigest())  # the fingerprint of a page with no deal text: new kind, old kind
     for k in keys:
         text, entry = texts[k], cache.get(k, {})
         if text is not None and report[k].get("partial") and entry.get("hash") and entry.get("ok_at", "") >= stale_before:
@@ -1538,6 +1556,17 @@ def run_city(city, args):
             # today counts as "couldn't read it": its deals are kept. If the page stays broken for
             # STALE_DAYS, the site is read as it is.
             report[k]["status"] = f"one of its pages didn't load ({report[k]['partial']})"
+            text = None
+        elif (text == "" and report[k].get("js_page") and report[k].get("home_chars", 300) < 300 and not report[k].get("unconfirmed")
+              and entry.get("hash") and entry["hash"] not in nothing and entry.get("ok_at", "") >= stale_before):
+            # The home page came back with next to nothing on it, even after the browser drew it: a "checking
+            # your browser" or "loading" page, at a site whose real page was read in the last STALE_DAYS. Taken
+            # at its word it meant "no deals": the saved deals were deleted, and the AI was paid to read the real
+            # page again the day after (on 13, 15 and 20 Dec 2026 hundreds of sites answered with the same
+            # 73 characters, and about 130 restaurants left the app each time). So today counts as "couldn't
+            # read it". A site whose page has always been this short has the fingerprint of nothing saved, and
+            # is read as before; one that stays this short for STALE_DAYS is then taken at its word.
+            report[k]["status"] = ss.READ_EMPTY_PAGE
             text = None
         h = fingerprint(text) if text is not None else None
         if h:

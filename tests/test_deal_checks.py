@@ -5,6 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pipeline"))
 import cities  # noqa: E402
+import deal_state as ds  # noqa: E402
+import llm  # noqa: E402
 import scrape  # noqa: E402
 
 
@@ -37,6 +39,15 @@ class NamesOnPage(unittest.TestCase):
         self.assertTrue(scrape.names_on_page("Liberty Pizza", "liberty pizzeria, made with heart in toronto"))
         self.assertTrue(scrape.names_on_page("Café Crêpe", "cafe crepe on queen street"))
         self.assertTrue(scrape.names_on_page("Pizza Pizza", "order pizza pizza in toronto"))
+
+    def test_a_page_that_writes_the_name_with_a_curly_apostrophe(self):
+        # what WordPress and phone keyboards make of ': "Von’s" on the page is "Von's" on the list
+        self.assertTrue(scrape.names_on_page("Von's Steakhouse & Raw Bar", "von\u2019s steakhouse & raw bar, edmonton"))
+        self.assertTrue(scrape.names_on_page("Von's Steakhouse & Raw Bar", "von's steakhouse & raw bar, edmonton"))
+        self.assertTrue(scrape.names_on_page("Yitz\u2019s Deli", "yitz\u2019s, toronto's deli since 1972"))  # curly on the list too
+        # a list name with a curly apostrophe inside a longer word, on a page that spells it the same way
+        self.assertTrue(scrape.names_on_page("L\u2019Abattoir", "welcome to l\u2019abattoir in gastown, vancouver"))
+        self.assertTrue(scrape.names_on_page("O\u2019Neill\u2019s Pub", "o\u2019neill\u2019s pub, toronto"))
 
     def test_overture_site_needs_place_and_name(self):
         b = [{"website_source": "overture", "name": "California Pizza Kitchen", "address": "10180 101 Street"}]
@@ -95,6 +106,30 @@ class CleanDeal(unittest.TestCase):
         d = self.keep(ai(title="Festive menu", price=None, quote="Festive menu starting November 30", valid_from="2099-11-30"))
         self.assertEqual(d["valid_from"], "2099-11-30")
         self.assertIsNone(self.keep(ai(valid_from="next week"))["valid_from"])
+
+    def test_a_deal_for_one_date_only_is_asked_for_and_kept_as_that_date(self):
+        # A New Year's Eve dinner came back from the AI as "Thursdays, until 31 Dec" (no start date), so it was
+        # listed on Christmas Eve and on every Thursday before it. The AI is now told to give both dates...
+        prompt = llm.PROMPT.format(today="t", name="n", url="u", text="x", city="c", region="r", categories=", ".join(llm.CATEGORIES))
+        rules = " ".join(prompt.split("Return ONLY JSON")[0].split())
+        self.assertRegex(rules, r"one date only .*set valid_from and valid_until both to that date")
+        self.assertRegex(prompt, r'"valid_from": "[^"\n]*one date only')
+        # ...and a deal that comes back that way is kept as it is, and waits for its night.
+        d = self.keep(ai(days=["Thu"], valid_from="2099-12-31", valid_until="2099-12-31"))  # a Thursday
+        self.assertEqual((d["days"], d["valid_from"], d["valid_until"]), ([4], "2099-12-31", "2099-12-31"))
+        self.assertEqual(ds.deal_state(d, ds.moment_from_local("2099-12-24T18:00")), ds.UPCOMING)  # the Thursday before
+        self.assertEqual(ds.deal_state(d, ds.moment_from_local("2099-12-31T18:00")), ds.ALL_DAY)
+
+    def test_a_long_description_is_cut_at_a_whole_word_not_mid_word(self):
+        # The Irish Heather's Sunday Roast was published ending "...as the roast can s"
+        long = ("A proper Sunday roast with all the trimmings, " * 5).strip() + " Reservations recommended, as the roast can sell out."
+        self.assertGreater(len(long), 240)
+        out = self.keep(ai(description=long))["description"]
+        self.assertLessEqual(len(out), 240)
+        self.assertTrue(out.endswith("\u2026"), out)
+        self.assertIn(out[:-1] + " ", long)  # what is left stops at the end of a word of the original
+        self.assertEqual(self.keep(ai(description="Dine-in only."))["description"], "Dine-in only.")  # a short one is untouched
+        self.assertEqual(len(self.keep(ai(description="x" * 240))["description"]), 240)                # so is one that just fits
 
     def test_without_page_text_only_the_basic_checks_run(self):
         self.assertIsNotNone(scrape.clean_deal(ai(quote=None, price="$99"), "https://wingplace.ca"))
