@@ -174,7 +174,7 @@ Run the tests: `python -m unittest discover -s tests && node --test tests/*.test
 - **Getting them onto foodish.ca:** nothing to do. www.foodish.ca is this repo's `site/` folder, published by GitHub Pages (`.github/workflows/pages.yml`) after every daily run, so the pages, `sitemap.xml` and `robots.txt` go live with the deals.
 - After they're live, add the site in [Google Search Console](https://search.google.com/search-console) and submit `https://www.foodish.ca/sitemap.xml`.
 - Need to rebuild just the pages? Actions → *Foodish daily update* → Run workflow → task `pages`.
-- Each run's **Summary** page on GitHub (Actions → the run) shows a short health check: deals published, % of websites read, the big chains we can't read, AI usage this month (with a warning if the month's budget is used up, or will be at the pace so far), how many deals come from websites the robot couldn't confirm today, and hand-added deals the robot now finds itself.
+- Each run's **Summary** page on GitHub (Actions → the run) shows a short health check: deals published, % of websites read, the big chains we can't read, AI usage this month (with a warning if the month's budget is used up, or will be at the pace so far), what the AI cost in tokens and dollars (this run, and the month so far for all cities, at the provider's list price), how many deals come from websites the robot couldn't confirm today, and hand-added deals the robot now finds itself.
 - Hosting somewhere other than foodish.ca? Set the GitHub variable `SITE_URL`.
 
 ## Notes

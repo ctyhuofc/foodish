@@ -46,13 +46,16 @@ class FakeCity(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
         shutil.rmtree(self.site, ignore_errors=True)
 
-    def run_day(self, today, text="changed", found=(WING_NIGHT,), monthly="1000", used_elsewhere=0, ai_breaks=False):
-        """One run. text: "changed" (new text today), "same" (as on the first day), or None (couldn't load)."""
+    def run_day(self, today, text="changed", found=(WING_NIGHT,), monthly="1000", used_elsewhere=0, ai_breaks=False, used=None):
+        """One run. text: "changed" (new text today), "same" (as on the first day), or None (couldn't load).
+        used: the tokens the AI's reply says it used."""
         page = None if text is None else WINGS.format(day="day one" if text == "same" else today)
 
         def fake_ai(name, url, text, **kw):
             self.asked.append(today)
             llm.requests_made += 1
+            for k, n in (used or {}).items():
+                llm.tokens_used[k] += n
             if ai_breaks:
                 raise RuntimeError("HTTP 500 overloaded")
             return [dict(d) for d in found]
@@ -62,6 +65,7 @@ class FakeCity(unittest.TestCase):
             return page
         with mock.patch.object(scrape, "read_site_once", read), mock.patch.object(scrape, "extract_deals", fake_ai), \
              mock.patch.object(scrape, "TODAY", today), mock.patch.object(scrape, "used_elsewhere", lambda city, month: used_elsewhere), \
+             mock.patch.object(scrape, "tokens_elsewhere", lambda city, month: {}), \
              mock.patch.dict(os.environ, {"MAX_LLM_CALLS": "50", "MONTHLY_LLM_CALLS": monthly}), mock.patch("builtins.print"):
             scrape.run_city(self.city, argparse.Namespace(limit=0, workers=1, cities=[]))
         report = json.loads(self.city.report.read_text())
@@ -139,7 +143,8 @@ class TheMonthsBudget(FakeCity):
 
     def test_the_run_that_uses_the_last_of_it_turns_red_once(self):
         _, _, report = self.run_day("2026-12-16", monthly="12000", used_elsewhere=11999)
-        self.assertEqual(report["ai_month"], {"month": "2026-12", "used": 12000, "limit": 12000, "run_limit": 50})
+        self.assertEqual({k: v for k, v in report["ai_month"].items() if k != "tokens"},   # "tokens": see WhatTheAICost
+                         {"month": "2026-12", "used": 12000, "limit": 12000, "run_limit": 50})
         msg = health.gate(report, self.TODAY)
         self.assertIn("12,000 of 12,000", msg)
         self.assertIn("until 1 Jan", msg)
@@ -285,6 +290,96 @@ class TheSummary(FakeCity):
             # a report left over from another day is not this run's figure
             first.report.write_text(json.dumps({**report, "date": "2026-12-09", "ai_month": {**report["ai_month"], "used": 9000}}))
             self.assertIn("3,000 of 12,000 calls", self.summary())
+
+
+class WhatTheAICost(FakeCity):
+    """The Summary says what the run and the month cost, in tokens and dollars (list price), not only in calls."""
+    HAIKU = "claude-haiku-5-5"   # $0.10 per million tokens in, $0.50 per million out
+
+    def summary_with(self, ai_tokens=None, tokens=None, used=None):
+        """The Summary of a normal day, with the report's token figures set by hand."""
+        self.run_day("2026-12-15", monthly="12000", used_elsewhere=2103)
+        report = json.loads(self.city.report.read_text())
+        report["ai_tokens"] = ai_tokens
+        report["ai_month"]["tokens"] = tokens
+        report["ai_month"]["used"] = used or report["ai_month"]["used"]
+        self.city.report.write_text(json.dumps(report))
+        return health.summary(self.city)
+
+    def test_the_run_and_the_month_in_tokens_and_dollars(self):
+        lines = self.summary_with(
+            {"model": self.HAIKU, "input": 640_000, "output": 180_000, "thinking": 120_000},   # $0.064 + $0.09
+            {self.HAIKU: {"calls": 2104, "input": 9_100_000, "output": 2_800_000, "thinking": 1_900_000}})  # $0.91 + $1.40
+        run, month = "- **AI use this run:** 640,000 tokens in, 180,000 out (120,000 of that thinking) · about $0.15", \
+                     "- **AI cost this month, all cities:** about $2.31 for 2,104 calls (list price)"
+        self.assertIn(run, lines)
+        self.assertIn(month, lines)
+        self.assertTrue(lines[lines.index(run) - 1].startswith("- **AI calls this run:**"))   # right under the calls
+        self.assertTrue(lines[lines.index(month) - 1].startswith("- **AI budget, all cities (2026-12):** 2,104 of 12,000 calls"))
+
+    def test_the_month_this_went_live_says_which_calls_it_is_the_cost_of(self):
+        text = "\n".join(self.summary_with(tokens={self.HAIKU: {"calls": 700, "input": 2_100_000, "output": 630_000, "thinking": 400_000}},
+                                           used=12700))
+        self.assertIn("- **AI cost this month, all cities:** about $0.53 for 700 of the month's 12,700 calls "
+                      "(the earlier ones were made before costs were recorded)", text)
+        self.assertNotIn("list price", text)
+
+    def test_no_thinking_no_bracket_and_small_change_is_under_a_cent(self):
+        text = "\n".join(self.summary_with({"model": self.HAIKU, "input": 3200, "output": 300, "thinking": 0},
+                                           {self.HAIKU: {"calls": 2100, "input": 3200, "output": 300, "thinking": 0},
+                                            "other": {"calls": 4, "input": 0, "output": 0, "thinking": 0}}))   # turned away: not billed
+        self.assertIn("- **AI use this run:** 3,200 tokens in, 300 out · under 1 cent\n", text)
+        self.assertIn("- **AI cost this month, all cities:** under 1 cent for 2,104 calls (list price)", text)
+
+    def test_a_model_with_no_known_price_is_named_not_guessed(self):
+        text = "\n".join(self.summary_with({"model": "grok-4", "input": 640_000, "output": 180_000, "thinking": 0},
+                                           {self.HAIKU: {"calls": 2000, "input": 9_100_000, "output": 2_800_000, "thinking": 0},
+                                            "grok-4": {"calls": 104, "input": 640_000, "output": 180_000, "thinking": 0}}))
+        self.assertIn("- **AI use this run:** 640,000 tokens in, 180,000 out · price not known for grok-4\n", text)
+        self.assertIn("- **AI cost this month, all cities:** about $2.31 and price not known for grok-4 for 2,104 calls (list price)", text)
+
+    def test_no_tokens_counted_no_lines(self):
+        for ai_tokens, tokens in ((None, None), ({"model": self.HAIKU, "input": 0, "output": 0, "thinking": 0}, {}),
+                                  ("lots", {self.HAIKU: {"calls": 5, "input": 0, "output": 0, "thinking": 0}}), ({}, "lots")):
+            text = "\n".join(self.summary_with(ai_tokens, tokens))
+            self.assertNotIn("AI use this run", text, (ai_tokens, tokens))
+            self.assertNotIn("AI cost this month", text, (ai_tokens, tokens))
+            self.assertIn("AI budget, all cities (2026-12):** 2,104 of 12,000 calls", text)
+
+    def test_reports_and_caches_from_before_this_have_no_such_lines(self):
+        self.summary_with()
+        report = json.loads(self.city.report.read_text())
+        del report["ai_tokens"], report["ai_month"]["tokens"]
+        self.city.report.write_text(json.dumps(report))
+        cache = json.loads(self.city.cache.read_text())
+        cache.pop("_tokens", None)
+        self.city.cache.write_text(json.dumps(cache))
+        text = "\n".join(health.summary(self.city))
+        self.assertIn("- **AI calls this run:** 1", text)
+        self.assertIn("AI budget, all cities (2026-12):** 2,104 of 12,000 calls", text)
+        self.assertNotIn("AI use this run", text)
+        self.assertNotIn("AI cost this month", text)
+        self.assertEqual(self.run_day("2026-12-16")[0], ss.EXTRACTED)   # and the next run reads on from that cache
+
+    def test_a_run_carries_what_the_ai_used_into_the_summary(self):
+        with mock.patch.dict(os.environ, {"LLM_PROVIDER": "anthropic", "LLM_MODEL": ""}):
+            self.run_day("2026-12-15", used={"input": 3200, "output": 900, "thinking": 600})
+        text = "\n".join(health.summary(self.city))
+        self.assertIn("- **AI use this run:** 3,200 tokens in, 900 out (600 of that thinking) · under 1 cent\n", text)
+        self.assertIn("- **AI cost this month, all cities:** under 1 cent for 1 calls (list price)", text)
+
+    def test_the_months_cost_comes_from_the_newest_report_of_the_run(self):
+        # cities run one after another: the first one's report was written before the later ones made their calls
+        self.summary_with(tokens={self.HAIKU: {"calls": 2104, "input": 9_100_000, "output": 2_800_000, "thinking": 0}})
+        report = json.loads(self.city.report.read_text())
+        first = cities.City(**{**self.city.__dict__, "id": "_test_first", "name": "First", "data_dir": "data/_test_city/first"})
+        first.report.parent.mkdir(parents=True)
+        first.report.write_text(json.dumps({**report, "ai_month": {**report["ai_month"], "used": 1500, "tokens": {
+            self.HAIKU: {"calls": 1500, "input": 5_000_000, "output": 1_000_000, "thinking": 0}}}}))
+        with mock.patch.object(cities, "all_cities", lambda: [first, self.city]):
+            for city in (first, self.city):
+                self.assertIn("- **AI cost this month, all cities:** about $2.31 for 2,104 calls (list price)",
+                              health.summary(city), city.name)
 
 
 class TheLastStepOfTheRun(FakeCity):

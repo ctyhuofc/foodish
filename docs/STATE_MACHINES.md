@@ -186,7 +186,10 @@ Two saved deals of one website that say the same (title, days, hours, price) are
 **Paying for the AI.** Every request sent to the AI counts toward `MAX_LLM_CALLS` (per run) and the monthly
 total (`_usage` in each city's cache), whether it worked or not: one site can take up to 3 requests (a retry
 after an unreadable reply, waits when the AI is busy), and requests that were refused or never arrived are
-counted too, to be safe (`llm.requests_made`). A site whose text gets an **unreadable AI reply** (twice in one
+counted too, to be safe (`llm.requests_made`). What each reply says it used, in tokens (in, out, and how much
+of the out was the model's thinking: `llm.tokens_used`), is kept as well: for the run in the report
+(`ai_tokens`) and for the month, by model, beside `_usage` (`_tokens` in each city's cache). It is information
+only; no limit looks at it. A site whose text gets an **unreadable AI reply** (twice in one
 call) is remembered on its cache entry (`ai_fail`: fingerprint, AI instructions version, date, how many times
 in a row, `until`), and `next_step()` gives `deferred_ai_backoff` for that same text until `until`: 3 days
 after the first failure, 14 after the next ones. New text, or new AI instructions, are tried at once; a
@@ -286,7 +289,9 @@ all cities) is written into each report (`ai_month`). The run that uses the last
 saying nothing new is read until the 1st and how to raise the limit. Later runs that month make no AI
 calls, so they are green with a yellow warning instead of a daily email. The Summary says the same at
 the top of each city (the same total under each: the newest figure of that run), warns from the 5th of the month if the pace so far would use the budget up early,
-and counts the deals that come from websites not confirmed today. In Nov and Dec 2026 the budget ran out
+and counts the deals that come from websites not confirmed today. It also says what the AI cost: the run's
+tokens and, under the budget line, the month's dollars for all cities (`ai_month.tokens`, priced from
+`LIST_PRICES` in `health.py`; a model not listed there reads "price not known"). In Nov and Dec 2026 the budget ran out
 mid-month and every run stayed green for two weeks. Today's own limit (`MAX_LLM_CALLS` per city per run)
 is not this: a new city waits on it for a few days, and that isn't a broken robot.
 

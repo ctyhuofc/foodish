@@ -1491,6 +1491,28 @@ def used_elsewhere(city, month):
     return total
 
 
+def add_tokens(total, more):
+    """Add one record of what the AI used, {model: {"calls", "input", "output", "thinking"}}, into another."""
+    for model, used in more.items():
+        mine = total.setdefault(model, {"calls": 0, "input": 0, "output": 0, "thinking": 0})
+        for k in mine:
+            mine[k] += used.get(k, 0)
+    return total
+
+
+def tokens_elsewhere(city, month):
+    """What other cities' AI calls used this month, by model ("_tokens" in their caches): the month's cost,
+    like its budget, is one figure for all of Foodish."""
+    total = {}
+    for other in cities.all_cities():
+        if other.id != city.id and other.cache.exists():
+            try:
+                add_tokens(total, json.loads(other.cache.read_text()).get("_tokens", {}).get(month, {}))
+            except (ValueError, TypeError, AttributeError):
+                pass
+    return total
+
+
 def run_city(city, args):
     """Read one city's restaurant websites and publish its deals file."""
     max_calls = int(os.environ.get("MAX_LLM_CALLS", "400"))        # per city, per run
@@ -1505,6 +1527,7 @@ def run_city(city, args):
     usage = cache.setdefault("_usage", {})
     own_usage = usage.get(month, 0)
     used_this_month = own_usage + used_elsewhere(city, month)
+    tokens_before = dict(llm.tokens_used)  # what the AI's replies say they used, so far (this city's share is the difference)
 
     sites = group_sites(restaurants)
     for k, info in sites.items():  # a website that used to be read as one and is now read per business
@@ -1647,6 +1670,12 @@ def run_city(city, args):
     ai_stopped = breaker.stopped_with
 
     usage[month] = own_usage + calls  # AI requests sent this month, including ones that failed
+    # What those requests used, in tokens: the report says it for this run, and the cache keeps the month's
+    # total by model beside "_usage", so health.py can say what the month has cost. "_usage" stays as it is.
+    used_now = {k: llm.tokens_used[k] - tokens_before[k] for k in tokens_before}
+    if calls:
+        add_tokens(cache.setdefault("_tokens", {}).setdefault(month, {}), {llm.model(): {"calls": calls, **used_now}})
+    month_tokens = add_tokens(tokens_elsewhere(city, month), cache.get("_tokens", {}).get(month, {}))
 
     # diagnostics report: why each site did or didn't produce deals
     status = collections.Counter(v.get("status", "?") for v in report.values())
@@ -1656,9 +1685,10 @@ def run_city(city, args):
     outcomes = collections.Counter(v.get("outcome") for v in report.values())
     print("Outcomes:", ", ".join(f"{n}× {o}" for o, n in outcomes.most_common()))
     write_whole(city.report, json.dumps(
-        {"date": TODAY, "city": city.id, "ai_calls": calls, "ai_stopped": ai_stopped,
+        {"date": TODAY, "city": city.id, "ai_calls": calls, "ai_tokens": {"model": llm.model(), **used_now}, "ai_stopped": ai_stopped,
          # the month's budget is one for all cities; health.py says so when it is used up
-         "ai_month": {"month": month, "used": used_this_month + calls, "limit": monthly_cap, "run_limit": max_calls},
+         "ai_month": {"month": month, "used": used_this_month + calls, "limit": monthly_cap, "run_limit": max_calls,
+                      "tokens": month_tokens},  # what the month's calls used, all cities together, by model
          "status_counts": dict(status),
          "outcome_counts": {o: outcomes.get(o, 0) for o in ss.OUTCOMES}, "sites": report}, indent=1, ensure_ascii=False))
     # Saved here, before publishing: today's AI answers and the month's count are paid for, so nothing that

@@ -95,6 +95,36 @@ class UnreadableReply(LLMError):
 # tell which ones were billed, and counting too many is the safe side.
 requests_made = 0
 
+# What the provider says its replies used, this run: the bill is made of these, not of requests. Each reply
+# carries the figures; they used to be thrown away, so nobody could see what a run cost without opening the
+# provider's console. "output" is what is billed as output and already includes the model's thinking;
+# "thinking" is the part of it that was thinking, so never add the two together. scrape.py writes them into
+# the report and the month's record, health.py turns them into dollars.
+tokens_used = {"input": 0, "output": 0, "thinking": 0}
+
+
+def model():
+    """The model name the requests ask for: what the tokens are filed under."""
+    if os.environ.get("LLM_PROVIDER", "anthropic") != "anthropic":
+        return os.environ.get("LLM_MODEL") or "unknown"
+    return os.environ.get("LLM_MODEL") or "claude-haiku-5-5"
+
+
+def _count_tokens(body, inputs, output):
+    """Add one reply's tokens to tokens_used. Called as soon as the reply arrives, before its text is read: a
+    reply that then turns out to be unreadable was still billed. A reply that doesn't say what it used, or
+    says it with something other than whole numbers, adds nothing."""
+    usage = body.get("usage") if isinstance(body, dict) else None
+    if not isinstance(usage, dict):
+        return
+    def whole(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+    tokens_used["input"] += sum(whole(usage.get(k)) for k in inputs)
+    tokens_used["output"] += whole(usage.get(output))
+    details = usage.get("output_tokens_details")
+    if isinstance(details, dict):
+        tokens_used["thinking"] += whole(details.get("thinking_tokens"))
+
 
 def _check(r):
     if r.status_code >= 400:
@@ -115,12 +145,15 @@ def _call_anthropic(prompt):
         headers={"x-api-key": os.environ["LLM_API_KEY"], "anthropic-version": "2023-06-01", "content-type": "application/json"},
         # Haiku 5.5 rejects temperature/top_p/top_k, so none are sent. Its thinking counts toward
         # max_tokens, so leave generous room for the JSON answer.
-        json={"model": os.environ.get("LLM_MODEL") or "claude-haiku-5-5", "max_tokens": 6000,
+        json={"model": model(), "max_tokens": 6000,
               "messages": [{"role": "user", "content": prompt}]},
         timeout=90,
     )
     _check(r)
-    return "".join(b.get("text", "") for b in r.json()["content"])
+    body = r.json()
+    # no cache settings are sent, so the two cache figures are 0 or missing; counted in case that changes
+    _count_tokens(body, ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"), "output_tokens")
+    return "".join(b.get("text", "") for b in body["content"])
 
 
 def _base_url():
@@ -142,7 +175,9 @@ def _call_openai_compatible(prompt):
         timeout=90,
     )
     _check(r)
-    return r.json()["choices"][0]["message"]["content"]
+    body = r.json()
+    _count_tokens(body, ("prompt_tokens",), "completion_tokens")  # this kind of provider gives no thinking figure
+    return body["choices"][0]["message"]["content"]
 
 
 def parse_reply(out):
