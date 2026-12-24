@@ -4,6 +4,7 @@
 weekly list wasn't refreshed. A failed server is now followed by the next one straight away, an answer
 that isn't a real list counts as a failure, and a city that fails is tried once more after the others."""
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,12 @@ GOOD = Answer(body={"elements": [PLACE]})
 FULL = Answer(status=502)
 WEB_PAGE = Answer(html=True)
 TIMED_OUT = Answer(body={"elements": [], "remark": 'runtime error: Query timed out in "query" at line 3 after 181 seconds.'})
+
+
+def dated(days_ago):
+    """A good answer whose copy of the map was last brought up to date this many days ago."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days_ago * 86400))
+    return Answer(body={"osm3s": {"timestamp_osm_base": stamp}, "elements": [PLACE]})
 
 
 def asked(post):
@@ -85,6 +92,29 @@ class Fetch(unittest.TestCase):
         self.assertIn("overpass-api.de: HTTP 502", message)
         self.assertIn("sent an error page instead of data", message)
         self.assertNotIn("Expecting value", message)
+
+    def test_a_server_whose_copy_of_the_map_is_weeks_old_counts_as_a_failure(self):
+        # 14 and 20 Dec 2026: the main server was full and the backup's map was weeks behind, so closed
+        # places came back as open and the newest ones were marked missing.
+        post = self.post(FULL, dated(45), GOOD)
+        self.assertEqual(discover.fetch(BBOX), [PLACE])
+        self.assertEqual(post.call_count, 3)
+
+    def test_when_the_only_answer_is_weeks_old_the_error_says_how_old(self):
+        n = len(discover.OVERPASS)
+        self.post(*([FULL] + [dated(45)] * (n - 1)) * discover.ROUNDS)
+        with self.assertRaises(RuntimeError) as failed:
+            discover.fetch(BBOX)
+        self.assertIn("its copy of the map is 45 days old", str(failed.exception))
+
+    def test_a_copy_of_the_map_a_few_days_old_is_still_newer_than_last_weeks_list(self):
+        self.post(dated(3))
+        self.assertEqual(discover.fetch(BBOX), [PLACE])
+
+    def test_an_answer_with_no_date_or_an_unreadable_one_is_accepted(self):
+        self.post(GOOD, Answer(body={"osm3s": {"timestamp_osm_base": "soon"}, "elements": [PLACE]}))
+        self.assertEqual(discover.fetch(BBOX), [PLACE])
+        self.assertEqual(discover.fetch(BBOX), [PLACE])
 
 
 class DiscoverAll(unittest.TestCase):

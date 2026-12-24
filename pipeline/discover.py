@@ -6,6 +6,7 @@ others: data/<city>/restaurants.json). The area searched is the city's "bbox" in
 Usage:  python pipeline/discover.py              (every city)
         python pipeline/discover.py vancouver    (one city)
 """
+import calendar
 import collections
 import json
 import os
@@ -103,10 +104,15 @@ def address(t):
     return t.get("addr:full") or street or ""
 
 
+# A copy of the map up to a week old is still newer than last Sunday's list; an older one would undo it.
+MAX_MAP_AGE_DAYS = 7
+
+
 def places_in(r) -> list:
     """The places in one server's answer. Raises, in plain words, if the answer can't be used: a full
-    server answers with an error code, a broken one with a web page, and one that ran out of time with
-    an empty or partial list and a "remark" saying so."""
+    server answers with an error code, a broken one with a web page, one that ran out of time with
+    an empty or partial list and a "remark" saying so, and one that has fallen behind with a copy of the
+    map that is weeks old (14 and 20 Dec 2026: closed places came back and the newest were marked missing)."""
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}")
     try:
@@ -118,6 +124,12 @@ def places_in(r) -> list:
     remark = str(body.get("remark") or "")
     if "error" in remark.lower():
         raise RuntimeError(f"gave up part-way: {remark[:120]}")
+    try:  # every answer says when its copy of the map was last brought up to date; no date, no check
+        updated = calendar.timegm(time.strptime(body["osm3s"]["timestamp_osm_base"], "%Y-%m-%dT%H:%M:%SZ"))
+    except (KeyError, TypeError, ValueError):
+        updated = None
+    if updated is not None and time.time() - updated > MAX_MAP_AGE_DAYS * 86400:
+        raise RuntimeError(f"its copy of the map is {int((time.time() - updated) // 86400)} days old")
     return body["elements"]
 
 
@@ -283,12 +295,17 @@ def keep_overture(city: cities.City, rows: list[dict]) -> int:
 
 
 KEEP_MISSING_DAYS = 21  # OpenStreetMap can answer with an incomplete list: keep a vanished place this long
+SAME_SPOT_METRES = 50   # a same-name place this close is the vanished one re-drawn (a point turned into a building's centre moves this far)
 
 
 def keep_missing(rows: list[dict], city: cities.City, today: str | None = None) -> list[dict]:
     """Places on the previous list that OpenStreetMap didn't return this time are kept, marked
     missing_since, for KEEP_MISSING_DAYS; then they're dropped (closed or deleted for real).
-    Places that come back lose the mark."""
+    Places that come back lose the mark.
+    A place that was re-drawn on OpenStreetMap comes back under a new id: when this time's list has a place
+    with the same name on the same spot, the old entry is not kept, or the restaurant would be listed twice
+    (Vancouver, Dec 2026: 56 places, and the app said "Also at 1 more location" outside one-location bars)."""
+    from overture import metres
     today = today or time.strftime("%Y-%m-%d")
     try:
         previous = json.loads(city.restaurants.read_text())
@@ -296,10 +313,17 @@ def keep_missing(rows: list[dict], city: cities.City, today: str | None = None) 
         return rows
     seen = {r["id"] for r in rows}
     cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.mktime(time.strptime(today, "%Y-%m-%d")) - KEEP_MISSING_DAYS * 86400))
+    here = collections.defaultdict(list)  # this time's places by name; without coordinates, never "the same spot"
+    for r in rows:
+        if r.get("lat") is not None and r.get("lng") is not None:
+            here[name_key(r["name"])].append(r)
     kept = []
     for r in previous:
         if r["id"] in seen or not str(r["id"]).startswith("osm-"):  # hand-added places are re-read from their file
             continue
+        if r.get("lat") is not None and r.get("lng") is not None and any(
+                metres(r, n) <= SAME_SPOT_METRES for n in here[name_key(r.get("name"))]):
+            continue  # re-drawn, not gone: it is already on this time's list under its new id
         since = r.get("missing_since") or today
         if since > cutoff:
             kept.append({**r, "missing_since": since})

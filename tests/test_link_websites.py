@@ -55,6 +55,24 @@ class LinkWebsites(unittest.TestCase):
             self.assertRegex(url, r"^https?://[^/\s]+\.[a-z]{2,}")
 
 
+class OneBranchWithAnotherBusinessesSite(unittest.TestCase):
+    """When only one branch lists a website and it is another business's, the owner's list must fill the rest.
+    Edmonton, Dec 2026: 3 Swiss Chalets on pfchangs.ca, 10 Denny's on a Sandman hotel page."""
+
+    def test_swiss_chalets_are_not_given_the_site_of_a_pf_changs_tagged_as_one(self):
+        rows = [place("P.F. Chang's", "https://pfchangs.ca", brand="Swiss Chalet")] + [
+            place("Swiss Chalet", brand="Swiss Chalet") for _ in range(3)]
+        link_websites(rows, load_brand_sites())
+        self.assertEqual([r["website"] for r in rows[1:]], ["https://www.swisschalet.com"] * 3)
+        self.assertEqual(rows[0]["website"], "https://pfchangs.ca")
+
+    def test_dennys_are_not_given_the_page_of_the_hotel_one_of_them_is_in(self):
+        hotel = "https://www.sandmanhotels.com/signature-edmonton-south/dining/dennys-restaurant"
+        rows = [place("Denny's", hotel, brand="Denny's")] + [place("Denny's", brand="Denny's") for _ in range(2)]
+        link_websites(rows, load_brand_sites())
+        self.assertEqual([r["website"] for r in rows[1:]], ["https://www.dennys.ca"] * 2)
+
+
 class NotARestaurantSite(unittest.TestCase):
     def test_directories_social_and_delivery_links_are_dropped(self):
         from discover import norm_site
@@ -87,6 +105,21 @@ class KeepMissing(unittest.TestCase):
         self.assertEqual([(r["id"], r.get("missing_since")) for r in out], [("osm-n3", None), ("osm-n1", "2026-11-11")])
         back = keep_missing([{"id": "osm-n1", "name": "A&W"}], city, today="2026-11-18")
         self.assertEqual([r.get("missing_since") for r in back if r["id"] == "osm-n1"], [None])
+
+    def test_a_place_redrawn_under_a_new_id_is_not_listed_twice(self):
+        # Vancouver, Dec 2026: Bar Gobo was re-drawn on OpenStreetMap; the old entry was kept beside the new one.
+        import json, tempfile
+        import cities as C
+        from discover import keep_missing
+        tmp = Path(tempfile.mkdtemp())
+        city = C.City(**{**C.get("vancouver").__dict__, "data_dir": str(tmp)})
+        prev = [{"id": "osm-n12134814401", "name": "Bar Gobo", "lat": 49.277793, "lng": -123.098359},
+                {"id": "osm-n5", "name": "Freshslice Pizza", "lat": 49.2630, "lng": -123.1000}]
+        (tmp / "restaurants.json").write_text(json.dumps(prev))
+        now = [{"id": "osm-n10928025190", "name": "Bar Gobo", "lat": 49.277787, "lng": -123.098373},
+               {"id": "osm-n6", "name": "Freshslice Pizza", "lat": 49.2800, "lng": -123.1200}]  # another branch, 2 km off
+        out = keep_missing(now, city, today="2026-12-23")
+        self.assertEqual([r["id"] for r in out], ["osm-n10928025190", "osm-n6", "osm-n5"])
 
 
 class BranchesMustAgree(unittest.TestCase):
