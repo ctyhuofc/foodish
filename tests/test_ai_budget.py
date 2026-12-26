@@ -133,6 +133,17 @@ class Runs(unittest.TestCase):
             self.assertEqual(self.wings_day(day, found=[])[0], {"wings.example": ss.DEFERRED_NOTHING_NEW}, day)
         self.assertEqual(len(self.asked), 3)
 
+    def test_a_site_with_no_deals_waits_7_then_14_then_28_days_and_never_more(self):
+        for day in ("2026-12-01", "2026-12-02", "2026-12-03"):
+            self.assertEqual(self.wings_day(day, found=[])[0], {"wings.example": ss.EXTRACTED}, day)
+        for last_day_waiting, read_on in (("2026-12-09", "2026-12-10"), ("2026-12-23", "2026-12-24"), ("2027-01-20", "2027-01-21"),
+                                          ("2027-02-17", "2027-02-18")):
+            self.assertEqual(self.wings_day(last_day_waiting, found=[])[0], {"wings.example": ss.DEFERRED_NOTHING_NEW}, last_day_waiting)
+            self.assertEqual(self.wings_day(read_on, found=[])[0], {"wings.example": ss.EXTRACTED}, read_on)
+        self.assertEqual(len(self.asked), 7)  # 7 AI calls in 80 days, not 14
+        report = json.loads(self.city.report.read_text())["sites"]["wings.example"]
+        self.assertEqual(report["weekly_until"], "2027-03-18")  # the report's name for "paused until", whatever the wait
+
     def test_a_read_that_finds_something_new_starts_the_count_again(self):
         self.wings_day("2026-12-01")
         self.wings_day("2026-12-02")
@@ -142,6 +153,46 @@ class Runs(unittest.TestCase):
         _, cache, deals = self.run_day("2026-12-04", text, [cheaper])
         self.assertNotIn("quiet", cache["wings.example"])
         self.assertEqual([d["price"] for d in deals], ["49¢"])
+
+    def specials_day(self, day, first):
+        """A pizza place with a special for each day of the week, and a date on its page. The robot keeps six
+        deals of a site; the AI lists the seven starting from a different day on each read."""
+        week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        lines = [f"{name} special: large slice and a drink ${6 + n}.95" for n, name in enumerate(week)]
+        found = [{"title": f"{name} special", "price": f"${6 + n}.95", "days": [name], "quote": lines[n], "source_url": "https://wings.example/"}
+                 for n, name in enumerate(week)]
+        self.restaurants([{"id": "osm-1", "name": "Wings", "lat": 49.28, "lng": -123.12, "address": "1 Main St", "website": "https://wings.example/"}])
+        text = "### PAGE: https://wings.example/\n" + "\n".join(lines) + f"\nUpdated {day}"
+        return self.run_day(day, {"https://wings.example/": text}, found[first:] + found[:first])
+
+    def test_seven_daily_specials_with_a_different_six_each_read_are_read_weekly(self):
+        # The shape of the problem: seven specials, and a different six of them in each answer. (Classico Louie's
+        # Pizza, Toronto, had this shape in Dec 2026 but is still read daily: its answers differ in their dates too.)
+        for first, day in enumerate(("2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05")):
+            outcomes, cache, deals = self.specials_day(day, first)  # all new; Sunday is new; then 3 with nothing new
+            self.assertEqual((outcomes, len(deals)), ({"wings.example": ss.EXTRACTED}, 6), day)
+        self.assertEqual(cache["wings.example"]["quiet"], {"pv": llm.PROMPT_VERSION, "count": 3, "until": "2026-12-12"})
+        for first, day in enumerate(("2026-12-06", "2026-12-09", "2026-12-11"), 5):
+            outcomes, _, deals = self.specials_day(day, first)
+            self.assertEqual((outcomes, len(deals)), ({"wings.example": ss.DEFERRED_NOTHING_NEW}, 6), day)
+        self.assertEqual(len(self.asked), 5)
+
+    def test_a_site_saved_before_the_robot_remembered_deals_is_paused_too(self):
+        self.specials_day("2026-12-01", 0)
+        saved = json.loads(self.city.cache.read_text())
+        saved["wings.example"].pop("known", None)  # as every site's entry was when this went live
+        self.city.cache.write_text(json.dumps(saved))
+        for first, day in enumerate(("2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"), 1):
+            self.assertEqual(self.specials_day(day, first)[0], {"wings.example": ss.EXTRACTED}, day)
+        self.assertEqual(self.specials_day("2026-12-06", 5)[0], {"wings.example": ss.DEFERRED_NOTHING_NEW})
+
+    def test_deals_vanishing_from_a_site_that_had_them_is_never_nothing_new(self):
+        for day in ("2026-12-01", "2026-12-02", "2026-12-03"):
+            self.wings_day(day)
+        _, cache, deals = self.wings_day("2026-12-04", found=[])  # would have been the 3rd read with nothing new
+        self.assertNotIn("quiet", cache["wings.example"])
+        self.assertEqual(deals, [])
+        self.assertEqual(self.wings_day("2026-12-05")[0], {"wings.example": ss.EXTRACTED})  # read again the next day
 
     def test_a_restaurant_groups_website_is_read_per_restaurant_and_keeps_its_saved_deals(self):
         coast, glowbal = "https://www.glowbalgroup.com/coast", "https://www.glowbalgroup.com/glowbal"

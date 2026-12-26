@@ -143,6 +143,59 @@ def budget_lines(report: dict) -> list[str]:
     return [line]
 
 
+# What the AI provider charges, in US dollars per million tokens: (input, output), by model name. List prices
+# from Anthropic's pricing page, read on 24 Dec 2026, for prompts of up to 100,000 tokens. The robot's
+# prompts are nowhere near that (scrape.py's MAX_CHARS caps a site's text at 14,000 characters). The model's
+# thinking is billed as output and is already inside the output figure. A model that isn't listed here gets
+# "price not known", never a guess.
+LIST_PRICES = {"claude-haiku-5-5": (0.10, 0.50)}
+
+
+def cost_words(by_model: dict) -> str:
+    """{model: {"input": tokens, "output": tokens}} in dollars at list price: "about $0.15", "under 1 cent",
+    or "price not known for <model>" (both, when only some of the models have a known price)."""
+    dollars, priced, not_known = 0.0, False, []
+    for model, used in by_model.items():
+        if model in LIST_PRICES:
+            per_in, per_out = LIST_PRICES[model]
+            dollars += (int(used["input"]) * per_in + int(used["output"]) * per_out) / 1_000_000
+            priced = True
+        else:
+            not_known.append(f"price not known for {model}")
+    known = ["under 1 cent" if dollars < 0.01 else f"about ${dollars:,.2f}"] if priced else []
+    return " and ".join(known + not_known)
+
+
+def run_cost_lines(report: dict) -> list[str]:
+    """What this run's AI calls used, in tokens and dollars. Nothing for a report from before tokens were
+    written into it, or a run in which none were counted."""
+    t = report.get("ai_tokens")
+    try:
+        tin, out, thinking = int(t["input"]), int(t["output"]), int(t.get("thinking", 0))
+        if tin + out <= 0:
+            return []
+        return [f"- **AI use this run:** {tin:,} tokens in, {out:,} out"
+                + (f" ({thinking:,} of that thinking)" if thinking > 0 else "") + f" · {cost_words({str(t['model']): t})}"]
+    except (TypeError, KeyError, ValueError, AttributeError):
+        return []
+
+
+def month_cost_lines(ai_month: dict | None) -> list[str]:
+    """What the month's AI calls have cost so far, all cities together. Calls made before tokens were recorded
+    (only in the month this went live) aren't in it, and the line says so. Nothing for an older report."""
+    try:
+        tokens = {m: t for m, t in ai_month["tokens"].items() if int(t["input"]) + int(t["output"]) > 0}
+        # every recorded call, also those that used nothing (a request the provider turned away isn't billed)
+        calls, used = sum(int(t["calls"]) for t in ai_month["tokens"].values()), int(ai_month["used"])
+        if not tokens:
+            return []
+        which = (f"for {calls:,} calls (list price)" if calls >= used else
+                 f"for {calls:,} of the month's {used:,} calls (the earlier ones were made before costs were recorded)")
+        return [f"- **AI cost this month, all cities:** {cost_words(tokens)} {which}"]
+    except (TypeError, KeyError, ValueError, AttributeError):
+        return []
+
+
 def summary(city: cities.City) -> list[str]:
     lines: list[str] = []
     report = json.loads(city.report.read_text()) if city.report.exists() else {}
@@ -157,6 +210,7 @@ def summary(city: cities.City) -> list[str]:
     lines.append(f"- **Published:** {len(data['deals'])} deals at {len(data['restaurants'])} locations")
     lines.append(f"- **Websites read:** {ok} of {total} ({ok * 100 // total}%)")
     lines.append(f"- **AI calls this run:** {report.get('ai_calls', 0)}" + (f" · ⚠️ stopped: {report['ai_stopped']}" if report.get("ai_stopped") else ""))
+    lines += run_cost_lines(report)
     # Per-site outcomes (pipeline/site_state.py). Older reports don't have them.
     oc = report.get("outcome_counts") or {}
     if oc:
@@ -185,7 +239,7 @@ def summary(city: cities.City) -> list[str]:
             lines.append(f"- **Paused after an unreadable AI reply (old deals kept, tried again in a few days):** "
                          f"{oc[ss.DEFERRED_AI_BACKOFF]}")
         if oc.get(ss.DEFERRED_NOTHING_NEW):  # not a problem either: saves AI calls on pages that reshuffle daily
-            lines.append(f"- **Read weekly, not daily (the page keeps changing but its deals don't; old deals kept):** "
+            lines.append(f"- **Read every 1 to 4 weeks, not daily (the page keeps changing but its deals don't; old deals kept):** "
                          f"{oc[ss.DEFERRED_NOTHING_NEW]}")
         known = {k for k, _ in labels} | set(ss.RETRY_TOMORROW) | {ss.DEFERRED_AI_BACKOFF, ss.DEFERRED_NOTHING_NEW}
         other = {k: n for k, n in oc.items() if n and k not in known}  # an outcome this summary doesn't know yet
@@ -210,6 +264,7 @@ def summary(city: cities.City) -> list[str]:
         except (OSError, ValueError, KeyError, TypeError):  # no report yet, or one from before the budget was written in
             pass
     lines += budget_lines({**report, "ai_month": newest} if newest else report)
+    lines += month_cost_lines(newest)  # from the same newest figure as the budget line above
 
     # Biggest losses: unreadable sites ranked by how many of the city's locations they cover
     failing = sorted(((v.get("locations", 0), k, v.get("status")) for k, v in sites.items()

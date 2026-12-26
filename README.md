@@ -51,7 +51,7 @@ The app opens the city the visitor is in (within 100 km of its centre), a link l
 |---|---|---|
 | Find restaurants | OpenStreetMap, re-checked every Sunday. Chains are tagged with a brand, so every Boston Pizza / Ricky's / Brewhouse branch is found and linked to one website. | $0 |
 | Read websites | One visit per **website**, not per location (a website shared by different restaurants is read once per restaurant). Robots.txt is respected; the bot identifies itself. | $0 (GitHub Actions) |
-| Spot changes | Each site's deal text is fingerprinted. Most deals ("Wing Wednesday") don't change, so most days a site costs nothing. Pages with no prices or deal words are skipped. The same lines in a new order are not a change, and a page that changes every day without anything new is read once a week. | $0 |
+| Spot changes | Each site's deal text is fingerprinted. Most deals ("Wing Wednesday") don't change, so most days a site costs nothing. Pages with no prices or deal words are skipped. The same lines in a new order are not a change, and a page that changes every day without anything new is read once a week (a site with no deals: after 2 weeks, then every 4). | $0 |
 | Understand deals | Only *changed* sites go to a small AI model, which turns the text into days, times, prices and categories. Hard caps: `MAX_LLM_CALLS` per run (400) and `MONTHLY_LLM_CALLS` (12,000, all cities together). | Usually a few dollars/month* |
 | Alerts + submissions | Cloudflare Worker + KV free plan | $0 |
 | Map | Leaflet + OpenStreetMap tiles | $0 at pilot traffic** |
@@ -174,7 +174,7 @@ Run the tests: `python -m unittest discover -s tests && node --test tests/*.test
 - **Getting them onto foodish.ca:** nothing to do. www.foodish.ca is this repo's `site/` folder, published by GitHub Pages (`.github/workflows/pages.yml`) after every daily run, so the pages, `sitemap.xml` and `robots.txt` go live with the deals.
 - After they're live, add the site in [Google Search Console](https://search.google.com/search-console) and submit `https://www.foodish.ca/sitemap.xml`.
 - Need to rebuild just the pages? Actions → *Foodish daily update* → Run workflow → task `pages`.
-- Each run's **Summary** page on GitHub (Actions → the run) shows a short health check: deals published, % of websites read, the big chains we can't read, AI usage this month (with a warning if the month's budget is used up, or will be at the pace so far), how many deals come from websites the robot couldn't confirm today, and hand-added deals the robot now finds itself.
+- Each run's **Summary** page on GitHub (Actions → the run) shows a short health check: deals published, % of websites read, the big chains we can't read, AI usage this month (with a warning if the month's budget is used up, or will be at the pace so far), what the AI cost in tokens and dollars (this run, and the month so far for all cities, at the provider's list price), how many deals come from websites the robot couldn't confirm today, and hand-added deals the robot now finds itself.
 - Hosting somewhere other than foodish.ca? Set the GitHub variable `SITE_URL`.
 
 ## Notes

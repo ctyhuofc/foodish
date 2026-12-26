@@ -91,7 +91,7 @@ stateDiagram-v2
     [*] --> deferred_ai_stopped: AI already failed 3× the same way this run
     [*] --> deferred_budget: AI call limit used up
     [*] --> deferred_ai_backoff: same text got an unreadable AI reply before (pause not over)
-    [*] --> deferred_nothing_new: text changed again, but the last 3 AI reads found the same deals (read weekly)
+    [*] --> deferred_nothing_new: text changed again, but the last 3 AI reads found no deal that is new here (read weekly, or less often with no deals)
     [*] --> extracted: AI read it (deals replaced)
     [*] --> ai_error: AI call failed
     deferred_budget --> [*]: retried tomorrow
@@ -99,7 +99,7 @@ stateDiagram-v2
     ai_error --> deferred_ai_backoff: the reply was unreadable (pause 3 days, then 14)
     deferred_ai_stopped --> [*]: retried tomorrow
     deferred_ai_backoff --> [*]: retried when the pause ends, or at once if the text changes
-    deferred_nothing_new --> [*]: read again when the week is over
+    deferred_nothing_new --> [*]: read again when the pause is over
 ```
 
 Before the outcome, each site gets a read status (`sites.<domain>.status` in the report): `ok`, `removed by request`,
@@ -134,13 +134,34 @@ the old way (before Dec 2026) are swapped for the new kind the first time the te
 (`keep_fingerprint()`), so the switch itself sends nothing to the AI.
 
 **Pages that change without saying anything new** (a date, a rotating banner). After each AI read,
-`site_state.nothing_new()` notes on the site's cache entry (`quiet`) how many reads in a row found the same
-deals as the read before: same days, hours, prices and dates (`same_deals()`; wording is ignored). After
-3 in a row, `next_step()` gives `deferred_nothing_new` for 7 days: the old deals stay, no AI call. Then the
-site is read once; still nothing new, another 7 days; something new, and it is back to being read on every
-change. New AI instructions are tried at once. A page whose deal words disappear is still cleared the same
-day, and one that can't be loaded still counts toward "gone". In Nov and Dec 2026 about 240 such sites
-used 40% of the month's AI calls, the budget ran out mid-month, and no changed website was read until the 1st.
+`site_state.nothing_new()` notes on the site's cache entry (`quiet`) how many reads in a row found no deal
+that is new at this site. After 3 in a row, `next_step()` gives `deferred_nothing_new` for 7 days: the old
+deals stay, no AI call. Then the site is read once; still nothing new, another 7 days; something new, and it
+is back to being read on every change. New AI instructions are tried at once. A page whose deal words
+disappear is still cleared the same day, and one that can't be loaded still counts toward "gone". In Nov and
+Dec 2026 about 240 such sites used 40% of the month's AI calls, the budget ran out mid-month, and no changed
+website was read until the 1st.
+
+"New at this site" (`no_new_deals()`): a deal is its days, hours, price and dates (`shapes()`; wording is
+ignored), and it is new if it was not in the read before nor in any earlier read under the same AI
+instructions. The entry remembers those (`known`, kept by `remember()`: the 40 most recent different deals;
+new AI instructions start it afresh; it is kept when something new is found, only the count starts again).
+An entry saved before `known` existed starts it at its next read, from its saved deals. Finding no deals where
+there were some is always a change, so one bad answer can't start a pause; no deals where there were none is
+nothing new. Until Dec 2026 "nothing new" meant "the same list as the read before", and the AI's list is
+rarely the same twice: a pizza place with a special for each day of the week has seven, the robot keeps six,
+and the AI kept a different six each read. Such sites were never paused: replaying 4 to 16 Dec 2026, 95 sites
+gave three answers running with nothing new and were read again the next day.
+
+**A site with no deals waits longer each time.** About 900 sites have prices and deal words on their pages
+but the AI has never found a deal there, and each was read again every 7 days for ever. When a read finds no
+deals and nothing new, the pause is 7 days the first time (after 3 such reads in a row), then 14, then 28,
+and 28 from then on (`QUIET_DAYS_MOST`); `nothing_new()` works it out from the count. A deal found there, or
+new AI instructions, starts it again from the beginning. So a restaurant that has never had a deal and then
+posts its first can take up to 28 days to appear. A site that has deals always waits 7 days, so its deals'
+"last seen" date never gets near the 30 days at which the app says "May be out of date". The report still
+calls the day the pause ends `weekly_until`, whatever the wait, and the health summary's line for these sites
+reads "Read every 1 to 4 weeks, not daily".
 
 **"Last seen on their site".** Each published deal carries `verified_at`, and the app adds "May be out
 of date: last seen on their site …" once that is 30 days old. It is the last day the robot *knew* what the
@@ -165,7 +186,10 @@ Two saved deals of one website that say the same (title, days, hours, price) are
 **Paying for the AI.** Every request sent to the AI counts toward `MAX_LLM_CALLS` (per run) and the monthly
 total (`_usage` in each city's cache), whether it worked or not: one site can take up to 3 requests (a retry
 after an unreadable reply, waits when the AI is busy), and requests that were refused or never arrived are
-counted too, to be safe (`llm.requests_made`). A site whose text gets an **unreadable AI reply** (twice in one
+counted too, to be safe (`llm.requests_made`). What each reply says it used, in tokens (in, out, and how much
+of the out was the model's thinking: `llm.tokens_used`), is kept as well: for the run in the report
+(`ai_tokens`) and for the month, by model, beside `_usage` (`_tokens` in each city's cache). It is information
+only; no limit looks at it. A site whose text gets an **unreadable AI reply** (twice in one
 call) is remembered on its cache entry (`ai_fail`: fingerprint, AI instructions version, date, how many times
 in a row, `until`), and `next_step()` gives `deferred_ai_backoff` for that same text until `until`: 3 days
 after the first failure, 14 after the next ones. New text, or new AI instructions, are tried at once; a
@@ -265,7 +289,9 @@ all cities) is written into each report (`ai_month`). The run that uses the last
 saying nothing new is read until the 1st and how to raise the limit. Later runs that month make no AI
 calls, so they are green with a yellow warning instead of a daily email. The Summary says the same at
 the top of each city (the same total under each: the newest figure of that run), warns from the 5th of the month if the pace so far would use the budget up early,
-and counts the deals that come from websites not confirmed today. In Nov and Dec 2026 the budget ran out
+and counts the deals that come from websites not confirmed today. It also says what the AI cost: the run's
+tokens and, under the budget line, the month's dollars for all cities (`ai_month.tokens`, priced from
+`LIST_PRICES` in `health.py`; a model not listed there reads "price not known"). In Nov and Dec 2026 the budget ran out
 mid-month and every run stayed green for two weeks. Today's own limit (`MAX_LLM_CALLS` per city per run)
 is not this: a new city waits on it for a few days, and that isn't a broken robot.
 
