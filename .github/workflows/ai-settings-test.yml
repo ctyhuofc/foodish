@@ -1,0 +1,62 @@
+name: AI settings test
+
+# Read-only experiment: would a cheaper AI setting still find the same deals? (pipeline/ai_settings_test.py)
+# It runs only when you start it by hand: Actions → AI settings test → Run workflow. It reads some restaurant
+# websites once, sends each one's text to the AI once per setting, and puts a table on the run's Summary page;
+# the full results are in the ai-settings-test artifact. It changes no data, commits nothing, and does not
+# count toward the robot's monthly AI limit. It does cost a little with the AI provider: at most 1,500
+# requests, about 900 with the values below (around a dollar).
+on:
+  workflow_dispatch:
+    inputs:
+      sites:
+        description: "websites per city (at most 80)"
+        default: "50"
+      settings:
+        description: "settings to compare: base, low, medium, high, off, cache, or joined like cache-low"
+        default: "base,base2,low,off,cache-low,cache-off"
+
+permissions:
+  contents: read
+
+# Not the robot's "foodish" group, so this never makes the daily update wait. Two of these tests started
+# by hand run one after the other.
+concurrency: ai-settings-test
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180   # the test stops itself after 150 and writes up what it has
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false   # nothing here saves anything, so no token is kept while websites are read
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r pipeline/requirements.txt
+      # The same browser the daily robot uses, so JavaScript-only sites give the test the text the robot gets.
+      - name: Browser for JavaScript-only sites (on unless variable RENDER_JS=0)
+        id: browser
+        continue-on-error: true
+        if: (vars.RENDER_JS || '1') != '0'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          pip install playwright==1.65.2 && python -m playwright install --with-deps chromium
+
+      - name: Compare the AI settings
+        timeout-minutes: 170
+        env:
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'anthropic' }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          RENDER_JS: ${{ steps.browser.outcome == 'success' && (vars.RENDER_JS || '1') || '0' }}
+          # passed as values, never pasted into the command. LLM_EFFORT, LLM_THINKING and LLM_CACHE are not
+          # passed on purpose: the test sets them itself, one setting at a time.
+          SITES: ${{ inputs.sites }}
+          SETTINGS: ${{ inputs.settings }}
+        run: python pipeline/ai_settings_test.py --sites "$SITES" --settings "$SETTINGS"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ai-settings-test, path: ai_settings_test.json, if-no-files-found: ignore }

@@ -18,6 +18,7 @@ foodish/
 │   ├── scrape.py          daily: reads their websites, extracts deals, publishes deals.json
 │   ├── robots.py          reads each site's robots.txt (which pages robots may open)
 │   ├── llm.py             the AI step (Claude or Grok API — your choice)
+│   ├── ai_settings_test.py  by hand only: tries cheaper AI settings on real pages and shows what changes (saves nothing)
 │   ├── pages.py           daily: search-friendly deal pages + sitemap.xml
 │   ├── health.py          daily: health check shown on each GitHub run's Summary
 │   ├── notify.py          daily ~3:45 pm: sends "deals near you today" alerts (once a day)
