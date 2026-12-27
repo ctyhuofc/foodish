@@ -332,6 +332,81 @@ class AICalls(unittest.TestCase):
         asked, _, _ = self.run_once(self.works, today="2026-11-17")
         self.assertEqual(asked, ["https://wings1.example/"])
 
+    @staticmethod
+    def works_and_says_what_it_used(url):
+        for k, n in (("input", 3200), ("output", 900), ("thinking", 600)):
+            llm.tokens_used[k] += n
+        return AICalls.works(url)
+
+    @staticmethod
+    def works_from_the_cache_and_a_batch(url):
+        for k, n in (("input", 2000), ("cache_read", 1300), ("output", 200), ("batch_input", 3000), ("batch_output", 150)):
+            llm.tokens_used[k] += n
+        return AICalls.works(url)
+
+    def test_the_report_and_the_month_say_what_the_ai_used(self):
+        other_cities = {"claude-haiku-5-5": {"calls": 10, "input": 30000, "output": 9000, "thinking": 5000}}
+        with mock.patch.object(scrape, "tokens_elsewhere", lambda city, month: json.loads(json.dumps(other_cities))), \
+             mock.patch.dict(os.environ, {"LLM_PROVIDER": "anthropic", "LLM_MODEL": ""}):
+            _, report, cache = self.run_once(self.works_and_says_what_it_used)
+        self.assertEqual(report["ai_calls"], 2)
+        self.assertEqual(report["ai_tokens"], {"model": "claude-haiku-5-5", "input": 6400, "output": 1800, "thinking": 1200})
+        mine = {"calls": 2, "input": 6400, "output": 1800, "thinking": 1200}
+        self.assertEqual(cache["_tokens"], {"2026-11": {"claude-haiku-5-5": mine}})
+        self.assertEqual(cache["_usage"], {"2026-11": 2})  # the month's calls are kept as they were
+        self.assertEqual(report["ai_month_tokens"],        # all cities together
+                         {"claude-haiku-5-5": {"calls": 12, "input": 36400, "output": 10800, "thinking": 6200}})
+        self.assertEqual(report["ai_month"], {"month": "2026-11", "used": 2, "limit": 1000, "run_limit": 10})  # as it always was
+
+    def test_tokens_from_the_cache_and_from_a_batch_are_kept_apart(self):
+        saved = {"_tokens": {"2026-11": {"claude-haiku-5-5": {"calls": 3, "input": 9000, "output": 3000, "thinking": 2000}}}}  # an older record
+        (self.dir / "cache").mkdir()
+        (self.dir / "cache" / "sites.json").write_text(json.dumps(saved))
+        with mock.patch.object(scrape, "tokens_elsewhere", lambda city, month: {"claude-haiku-5-5": {
+                 "calls": 1, "input": 0, "output": 0, "thinking": 0, "batch_input": 500, "batch_cache_write": 1300}}), \
+             mock.patch.dict(os.environ, {"LLM_PROVIDER": "anthropic", "LLM_MODEL": ""}):
+            _, report, cache = self.run_once(self.works_from_the_cache_and_a_batch)
+        self.assertEqual(report["ai_tokens"], {"model": "claude-haiku-5-5", "input": 4000, "cache_read": 2600, "output": 400, "thinking": 0,
+                                               "batch_input": 6000, "batch_output": 300})
+        self.assertEqual(cache["_tokens"]["2026-11"]["claude-haiku-5-5"], {
+            "calls": 5, "input": 13000, "output": 3400, "thinking": 2000, "cache_read": 2600, "batch_input": 6000, "batch_output": 300})
+        self.assertEqual(report["ai_month_tokens"]["claude-haiku-5-5"], {
+            "calls": 6, "input": 13000, "output": 3400, "thinking": 2000, "cache_read": 2600, "batch_input": 6500, "batch_output": 300,
+            "batch_cache_write": 1300})
+
+    def test_a_later_run_adds_to_the_months_tokens_and_keeps_other_months_and_models(self):
+        saved = {"_usage": {"2026-10": 40, "2026-11": 7},
+                 "_tokens": {"2026-10": {"claude-haiku-5-5": {"calls": 40, "input": 100000, "output": 30000, "thinking": 20000}},
+                             "2026-11": {"claude-haiku-5-5": {"calls": 3, "input": 9000, "output": 3000, "thinking": 2000},
+                                         "grok-4": {"calls": 4, "input": 12000, "output": 800, "thinking": 0}}}}
+        (self.dir / "cache").mkdir()
+        (self.dir / "cache" / "sites.json").write_text(json.dumps(saved))
+        with mock.patch.object(scrape, "tokens_elsewhere", lambda city, month: {}), \
+             mock.patch.dict(os.environ, {"LLM_PROVIDER": "anthropic", "LLM_MODEL": ""}):
+            _, report, cache = self.run_once(self.works_and_says_what_it_used)
+            self.assertEqual(cache["_tokens"]["2026-10"], saved["_tokens"]["2026-10"])
+            self.assertEqual(cache["_tokens"]["2026-11"], {
+                "claude-haiku-5-5": {"calls": 5, "input": 15400, "output": 4800, "thinking": 3200},
+                "grok-4": saved["_tokens"]["2026-11"]["grok-4"]})
+            self.assertEqual(cache["_usage"], {"2026-10": 40, "2026-11": 9})
+            self.assertEqual(report["ai_month_tokens"], cache["_tokens"]["2026-11"])
+            # a run that asks the AI nothing (same pages the next day) leaves the record as it is
+            _, report, again = self.run_once(self.works_and_says_what_it_used, today="2026-11-17")
+        self.assertEqual(report["ai_tokens"], {"model": "claude-haiku-5-5", "input": 0, "output": 0, "thinking": 0})
+        self.assertEqual(again["_tokens"], cache["_tokens"])
+
+    def test_other_cities_tokens_this_month_are_added_up(self):
+        other = cities.City(**{**self.city.__dict__, "id": "_test_other", "data_dir": "data/_test_city/other"})
+        old = cities.City(**{**self.city.__dict__, "id": "_test_old", "data_dir": "data/_test_city/old"})
+        for c, saved in ((other, {"_tokens": {"2026-11": {"m": {"calls": 2, "input": 10, "output": 5, "thinking": 1}},
+                                              "2026-10": {"m": {"calls": 9, "input": 90, "output": 9, "thinking": 9}}}}),
+                         (old, {"_usage": {"2026-11": 50}}),       # saved before tokens were recorded
+                         (self.city, {"_tokens": {"2026-11": {"m": {"calls": 7, "input": 7, "output": 7, "thinking": 7}}}})):
+            c.cache.parent.mkdir(parents=True)
+            c.cache.write_text(json.dumps(saved))
+        with mock.patch.object(cities, "all_cities", lambda: [self.city, other, old]):
+            self.assertEqual(scrape.tokens_elsewhere(self.city, "2026-11"), {"m": {"calls": 2, "input": 10, "output": 5, "thinking": 1}})
+
 
 class LLMCounter(unittest.TestCase):
     def test_every_request_sent_is_counted(self):

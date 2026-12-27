@@ -84,6 +84,11 @@ jobs:
           RENDER_JS: ${{ steps.browser.outcome == 'success' && (vars.RENDER_JS || '1') || '0' }}
           MAX_LLM_CALLS: ${{ vars.MAX_LLM_CALLS || '400' }}
           MONTHLY_LLM_CALLS: ${{ vars.MONTHLY_LLM_CALLS || '12000' }}   # all cities together
+          # Cheaper AI reads (pipeline/llm.py). Each is empty, and changes nothing, until the GitHub variable
+          # of the same name is set: LLM_EFFORT low, medium or high; LLM_THINKING off; LLM_CACHE 1.
+          LLM_EFFORT: ${{ vars.LLM_EFFORT }}
+          LLM_THINKING: ${{ vars.LLM_THINKING }}
+          LLM_CACHE: ${{ vars.LLM_CACHE }}
         run: python pipeline/scrape.py ${{ steps.plan.outputs.scrape_cities }}
 
       - name: Build search-friendly deal pages (site/deals, site/<city>/deals, sitemap.xml)

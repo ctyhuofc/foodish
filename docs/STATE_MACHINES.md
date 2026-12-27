@@ -165,7 +165,16 @@ Two saved deals of one website that say the same (title, days, hours, price) are
 **Paying for the AI.** Every request sent to the AI counts toward `MAX_LLM_CALLS` (per run) and the monthly
 total (`_usage` in each city's cache), whether it worked or not: one site can take up to 3 requests (a retry
 after an unreadable reply, waits when the AI is busy), and requests that were refused or never arrived are
-counted too, to be safe (`llm.requests_made`). A site whose text gets an **unreadable AI reply** (twice in one
+counted too, to be safe (`llm.requests_made`). What each reply says it used, in tokens, is kept as well
+(`llm.tokens_used`: plain input, input saved to the provider's cache, input read back from it, output, and how
+much of the output was the model's thinking; the same again for tokens bought through a batch): for the run in
+the report (`ai_tokens`) and for the month, by model, beside `_usage` (`_tokens` in each city's cache; all
+cities together in the report's `ai_month_tokens`). It is information only: no limit depends on it. The Summary
+turns it into dollars at list price (`health.py`: `LIST_PRICES`, a cache read at a tenth, a cache write a quarter
+dearer, a batch at half). Three GitHub variables make a read cheaper without reading any site less often, and
+each changes nothing until it is set (`llm.switches()`, `llm.request_body()`): `LLM_EFFORT` (low, medium or
+high), `LLM_THINKING` (off) and `LLM_CACHE` (1: the fixed instructions are sent apart from the restaurant, so
+the provider bills them at the cache price). A site whose text gets an **unreadable AI reply** (twice in one
 call) is remembered on its cache entry (`ai_fail`: fingerprint, AI instructions version, date, how many times
 in a row, `until`), and `next_step()` gives `deferred_ai_backoff` for that same text until `until`: 3 days
 after the first failure, 14 after the next ones. New text, or new AI instructions, are tried at once; a
