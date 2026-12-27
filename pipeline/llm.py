@@ -11,7 +11,7 @@ Three switches make a read cheaper (anthropic only; each does nothing when it is
 
 A fourth sends a city's reads together instead of one at a time, at half the price (anthropic only; see run_batch()):
   LLM_BATCH=1                  scrape.py sets a city's changed sites aside and sends them as one batch
-  LLM_BATCH_WAIT_MIN=15        the longest it waits for that batch, in minutes (1 to 40), before reading the
+  LLM_BATCH_WAIT_MIN=15        the longest it waits for that batch, in minutes (1 to 20), before reading the
                                sites that have no answer yet one at a time, as always
 """
 import datetime as dt
@@ -204,8 +204,12 @@ def request_body(name, url, text, city="Edmonton", region="Alberta"):
     parts = split_prompt() if on["cache"] else None
     if parts:
         # The instructions go first, marked to be kept for 5 minutes (each read within that time renews it);
-        # the restaurant follows in the message. A city's reads come one after another, so all but the first
-        # find the instructions already there.
+        # the restaurant follows in the message. Read one at a time, a city's reads come one after another, so
+        # all but the first find the instructions already there. In a batch (LLM_BATCH=1) the provider works
+        # on many reads at once, and one that starts before the first has begun to answer pays to save the
+        # instructions again (a quarter dearer) instead of reading them back (a tenth): the provider says
+        # 30 to 98 reads in 100 find them, and below about 22 in 100 the instructions cost more than with
+        # LLM_CACHE not set. The Summary's cache figures show what a run really got.
         body["system"] = [{"type": "text", "text": parts[0].format(**fill), "cache_control": {"type": "ephemeral"}}]
         body["messages"] = [{"role": "user", "content": parts[1].format(**fill)}]
     else:
@@ -251,14 +255,18 @@ def _call_anthropic(body):
 # our name and a result that "succeeded" (the reply, as a normal call gives it), "errored", was "canceled" or
 # "expired". Only the ones that succeeded are billed. A batch that is told to stop ("cancel") still ends, a
 # little later, with the results it had got to.
+NOT_BILLED = ("errored", "canceled", "expired")  # the provider's page says of each: "You aren't billed for these requests"
 BATCHES = "https://api.anthropic.com/v1/messages/batches"
-# How long to wait for one city's batch, in minutes, when LLM_BATCH_WAIT_MIN doesn't say. Most batches are done
-# in a few minutes, but the provider only promises "within a day". The robot's reading step has 160 minutes for
-# all the cities (daily.yml) and the longest run so far took 87. On the worst day every city waits this long,
-# then BATCH_STOP_SECONDS more, and then reads every site one at a time as it does today: with three cities
-# that is 3 x 18 = 54 minutes on top, which still fits. At 40 minutes a city it would not, on such a day.
+# How long to wait for one city's batch, in minutes, when LLM_BATCH_WAIT_MIN doesn't say. The provider says
+# most batches are done in less than an hour (it does not say "a few minutes"), and only promises "within a
+# day". The robot's reading step has 160 minutes for all the cities (daily.yml) and the longest run so far took
+# 87. On the worst day every city waits this long, then BATCH_STOP_SECONDS more, and then reads every site one
+# at a time as it does today: with three cities that is 3 x 18 = 54 minutes on top, which still fits. So does
+# the most that is allowed: 3 x 23 = 69 minutes on top. At 22 minutes a city or more it would not fit on such
+# a day: the step would be stopped partway through a city and that city's morning lost
+# (tests/test_ai_batch.py checks the sum).
 BATCH_WAIT_MIN = 15
-BATCH_WAIT_MOST = 40        # LLM_BATCH_WAIT_MIN is never taken as more than this
+BATCH_WAIT_MOST = 20        # LLM_BATCH_WAIT_MIN is never taken as more than this
 BATCH_CHECK_SECONDS = 20    # how often the robot asks whether the batch has ended
 BATCH_STOP_SECONDS = 180    # after telling a batch to stop, how long to wait for it to end with what it has
 BATCH_MOST_REQUESTS = 100_000    # the provider's limits for one batch: this many requests,
@@ -365,18 +373,25 @@ def _no_answer(result):
     return {"canceled": "stopped before the AI got to it", "expired": "the AI never got to it"}.get(kind, kind)
 
 
-def run_batch(entries, wait_minutes=None):
+def run_batch(entries, wait_minutes=None, handed_over=None):
     """Send many request_body()s as one batch and wait for the answers. `entries` is a list of (name, body);
     a name is 1 to 64 letters, digits, "-" or "_", and no two the same.
+    `handed_over`, if given, is called once with the provider's names for the batches, as soon as they are
+    handed over and before the wait: the caller's chance to write them down in case the run is stopped.
     Gives back (answers, info):
       answers  {name: the text of the reply}, only for requests the AI answered. Their tokens have been added
                to tokens_used as batch tokens (half price). The text still has to go through parse_reply().
       info     {"sent": how many requests were handed over, "seconds": how long it took,
                 "gave_up": True if the wait ran out and the batch was told to stop,
-                "no_answer": {name: why}, for every request without a reply}
+                "no_answer": {name: why}, for every request without a reply,
+                "not_billed": the names the provider says it did not answer and does not bill (NOT_BILLED),
+                "left": the batches whose results were not read (still not ended when the robot stopped
+                        waiting, or the results couldn't be fetched): what they cost is not known yet, and
+                        settle_batch() finds out on a later run}
     Raises (LLMError, or whatever the connection raised) only if nothing could be handed over at all; then
     nothing was sent. After that, trouble is never raised: a request simply has no answer, and the caller reads
-    that site with a normal request. requests_made is not touched: the caller counts each request it hands over."""
+    that site with a normal request. requests_made is not touched: the caller counts each request it hands over.
+    If the run itself is stopped during the wait (by hand, or out of time), the batch is told to stop first."""
     wait = batch_wait_minutes() if wait_minutes is None else wait_minutes
     clock = _clock
     started = clock()
@@ -389,38 +404,61 @@ def run_batch(entries, wait_minutes=None):
             if not ids:
                 raise
             break  # (only ever with more than one batch) the rest have no answer
-    running, give_up_at, stop_at = list(ids), started + wait * 60, None
-    while running:
-        time.sleep(BATCH_CHECK_SECONDS)
-        still = []
+    if handed_over:
+        try:
+            handed_over(list(ids))
+        except Exception as e:  # noqa: BLE001  not being able to write the names down doesn't stop the reads
+            print(f"  ! Couldn't note the batch before waiting for it: {type(e).__name__}")
+    running, give_up_at, stop_at, told = list(ids), started + wait * 60, None, set()
+
+    def tell_to_stop():
         for batch_id in running:
-            try:
-                if not batch_ended(batch_id):
-                    still.append(batch_id)
-            except Exception:  # noqa: BLE001  couldn't ask just now: ask again next time
-                still.append(batch_id)
-        running = still
-        now = clock()
-        if running and stop_at is None and now >= give_up_at:
-            for batch_id in running:
+            if batch_id not in told:
                 try:
                     cancel_batch(batch_id)
-                except Exception:  # noqa: BLE001  it may have ended this very moment: the next check says
+                    told.add(batch_id)
+                except Exception:  # noqa: BLE001  it may have ended this very moment (the next check says); if not, it is told again then
                     pass
-            stop_at = now + BATCH_STOP_SECONDS
-        elif running and stop_at is not None and now >= stop_at:
-            break  # still not ended: its sites are read the normal way
-    answers, no_answer = {}, {}
+
+    try:
+        while running:
+            time.sleep(BATCH_CHECK_SECONDS)
+            still = []
+            for batch_id in running:
+                try:
+                    if not batch_ended(batch_id):
+                        still.append(batch_id)
+                except Exception:  # noqa: BLE001  couldn't ask just now: ask again next time
+                    still.append(batch_id)
+            running = still
+            now = clock()
+            if running and stop_at is None and now >= give_up_at:
+                tell_to_stop()
+                stop_at = now + BATCH_STOP_SECONDS
+            elif running and stop_at is not None and now >= stop_at:
+                tell_to_stop()  # once more, if it never heard
+                break  # still not ended: its sites are read the normal way
+            elif running and stop_at is not None:
+                tell_to_stop()  # only the ones that couldn't be told before
+    except BaseException:
+        # The run is being stopped (by hand, or the step ran out of time). A batch left alone would go on being
+        # answered and billed with nobody to read it: tell it to stop on the way out.
+        tell_to_stop()
+        raise
+    answers, no_answer, not_billed, left = {}, {}, [], list(running)
     for batch_id in ids:
         if batch_id in running:
             continue
-        results = {}
+        results = None
         for _ in range(2):  # the answers are paid for: if they can't be fetched, ask once more
             try:
                 results = batch_results(batch_id)
                 break
             except Exception:  # noqa: BLE001
                 pass
+        if results is None:
+            left.append(batch_id)
+            continue
         for name, result in results.items():
             message = result.get("message")
             if result.get("type") == "succeeded" and isinstance(message, dict) and isinstance(message.get("content"), list):
@@ -428,10 +466,28 @@ def run_batch(entries, wait_minutes=None):
                 answers[name] = "".join(b.get("text", "") for b in message["content"] if isinstance(b, dict) and isinstance(b.get("text"), str))
             else:
                 no_answer[name] = _no_answer(result)
+                if result.get("type") in NOT_BILLED:
+                    not_billed.append(name)
     for name, _ in entries:
         if name not in answers and name not in no_answer:
             no_answer[name] = "no answer in time" if stop_at is not None else "no result"
-    return answers, {"sent": sent, "seconds": int(clock() - started), "gave_up": stop_at is not None, "no_answer": no_answer}
+    return answers, {"sent": sent, "seconds": int(clock() - started), "gave_up": stop_at is not None, "no_answer": no_answer,
+                     "not_billed": not_billed, "left": left}
+
+
+def settle_batch(batch_id):
+    """A batch from an earlier run whose results were never read (run_batch's "left", or a run that was stopped
+    during the wait): find out what it cost. Ended -> its answered requests' tokens are added to tokens_used as
+    batch tokens, and True. Still going -> it is told to stop again, and False (ask on the next run). The
+    answers themselves are not used: those sites have been read since. Raises if the provider can't be asked."""
+    if not batch_ended(batch_id):
+        cancel_batch(batch_id)
+        return False
+    for result in batch_results(batch_id).values():
+        message = result.get("message")
+        if result.get("type") == "succeeded" and isinstance(message, dict):
+            count_anthropic_reply(message, batch=True)
+    return True
 
 
 def _base_url():

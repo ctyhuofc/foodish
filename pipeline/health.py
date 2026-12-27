@@ -222,6 +222,8 @@ def batch_lines(report: dict) -> list[str]:
             line += " · ⚠️ the wait ran out, so the batch was stopped"
         if int(b["fell_back"]) > 0:
             line += f" · {int(b['fell_back']):,} had no usable answer and were asked again one at a time, at the full price"
+        if b.get("left"):
+            line += " · ⚠️ the batch had not ended when the robot stopped waiting: what it used is not in today's cost, and is added on a later run once it is known"
         return [line]
     except (TypeError, KeyError, ValueError, AttributeError):
         return []

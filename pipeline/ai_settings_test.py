@@ -318,6 +318,8 @@ def run_test(per_city: int, settings: dict, city_list: list, minutes: float = DE
         city_today = ds.now_in(city.timezone).date
         # One setting at a time through the city's sites, as the robot goes through them with its one setting:
         # the cache settings then find the instructions saved by the read before, as they would on a real run.
+        # (Not so with LLM_BATCH=1: a batch is worked on many reads at once, and fewer of them find the saved
+        # instructions, so a batched run saves less from the cache than this test shows.)
         for name, setting in settings.items():
             print(f"{city.name}: {len(picked)} sites with setting {name} ({what_it_sends(setting)})", flush=True)
             for site in picked:

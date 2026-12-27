@@ -56,10 +56,12 @@ class FakeProvider:
     """Anthropic, faked at the level of the HTTP requests llm.py makes. `said` lists what it was asked, in order.
     results: {site number: a batch result, or None for "no line for this one"}; a site not named succeeds.
     ends_after: the batch has ended at this check (None: only once it is told to stop).
-    ends_when_stopped: False for a batch that doesn't end even after being told to stop."""
-    def __init__(self, results=None, ends_after=1, ends_when_stopped=True, create=None, one_at_a_time=None):
+    ends_when_stopped: False for a batch that doesn't end even after being told to stop.
+    stop_fails: how many times telling it to stop gets no connection, before it works.
+    results_fail: how many times fetching the results gets no connection."""
+    def __init__(self, results=None, ends_after=1, ends_when_stopped=True, create=None, one_at_a_time=None, stop_fails=0, results_fail=0):
         self.results, self.ends_after, self.ends_when_stopped = results or {}, ends_after, ends_when_stopped
-        self.create, self.one_at_a_time = create, one_at_a_time
+        self.create, self.one_at_a_time, self.stop_fails, self.results_fail = create, one_at_a_time, stop_fails, results_fail
         self.said, self.batch, self.checks, self.stopped, self.clock = [], None, 0, False, 0.0
 
     def sleep(self, seconds):
@@ -81,6 +83,10 @@ class FakeProvider:
             self.batch = json["requests"]
             return answer(body={"id": "msgbatch_01", "type": "message_batch", "processing_status": "in_progress", "results_url": None})
         assert url == llm.BATCHES + "/msgbatch_01/cancel", url
+        if self.stop_fails > 0:
+            self.stop_fails -= 1
+            self.said.append(("stop-failed",))
+            raise requests.ConnectionError("reset")
         self.said.append(("stop",))
         self.stopped = True
         return answer(body={"id": "msgbatch_01", "processing_status": "canceling"})
@@ -93,6 +99,10 @@ class FakeProvider:
             self.said.append(("check", ended))
             return answer(body={"id": "msgbatch_01", "processing_status": "ended" if ended else ("canceling" if self.stopped else "in_progress")})
         assert url == llm.BATCHES + "/msgbatch_01/results" and stream, url
+        if self.results_fail > 0:
+            self.results_fail -= 1
+            self.said.append(("results-failed",))
+            raise requests.ConnectionError("reset")
         self.said.append(("results",))
         lines = []
         for r in reversed(self.batch):  # "in any order": here, backwards
@@ -251,9 +261,10 @@ class SomeHaveNoAnswer(City):
                          "no answer from the batch (refused: invalid_request_error no such field); asked again on its own")
         self.assertEqual(sites["wings3.example"]["batch"], "no answer from the batch (no result); asked again on its own")
         self.assertEqual(sites["wings4.example"]["batch"], "no answer from the batch (its reply couldn't be read); asked again on its own")
-        # 4 set aside + 3 asked again; the unreadable batch reply was billed (batch tokens), the refused and missing ones were not
-        self.assertEqual(report["ai_calls"], 7)
-        self.assertEqual(cache["_usage"], {"2026-11": 7})
+        # 4 set aside + 3 asked again, less the refused one, which the provider says it doesn't bill. The unreadable
+        # batch reply was billed (batch tokens); the missing one has no word either way, and stays counted
+        self.assertEqual(report["ai_calls"], 6)
+        self.assertEqual(cache["_usage"], {"2026-11": 6})
         self.assertEqual(report["ai_tokens"], {"model": "claude-haiku-5-5", "input": 9600, "output": 2700, "thinking": 1800,
                                                "batch_input": 6000, "batch_output": 800, "batch_thinking": 500})
         self.assertEqual(report["ai_batch"], {"sites": 4, "sent": 4, "answered": 1, "fell_back": 3, "seconds": 20, "gave_up": False})
@@ -280,7 +291,7 @@ class SomeHaveNoAnswer(City):
         self.assertEqual(self.outcomes(report), {1: ss.AI_ERROR, 2: ss.AI_ERROR, 3: ss.AI_ERROR, 4: ss.DEFERRED_AI_STOPPED})
         self.assertIn("credit balance is too low", report["ai_stopped"])
         self.assertEqual(ai.kinds().count("one"), 3)
-        self.assertEqual(report["ai_calls"], 4 + 3)
+        self.assertEqual(report["ai_calls"], 3)   # the four refused in the batch are not billed, so not counted: as with the switch off
         self.assertEqual(report["ai_batch"]["fell_back"], 3)
         self.assertNotIn("hash", cache.get("wings4.example", {}))   # not saved as read: tried again tomorrow
         self.assertEqual(report["ai_tokens"], {"model": "claude-haiku-5-5", "input": 0, "output": 0, "thinking": 0})
@@ -298,7 +309,9 @@ class TheWaitRunsOut(City):
         self.assertEqual(report["sites"]["wings2.example"]["batch"],
                          "no answer from the batch (stopped before the AI got to it); asked again on its own")
         self.assertEqual(report["ai_batch"], {"sites": 3, "sent": 3, "answered": 1, "fell_back": 2, "seconds": 140, "gave_up": True})
-        self.assertEqual(report["ai_calls"], 3 + 2)
+        self.assertEqual(report["ai_calls"], 3)   # the two stopped ones are not billed by the batch: each site counts once
+        self.assertEqual(cache["_usage"], {"2026-11": 3})
+        self.assertNotIn("_batches_left", cache)
         self.assertEqual(report["ai_tokens"], {"model": "claude-haiku-5-5", "input": 6400, "output": 1800, "thinking": 1200,
                                                "batch_input": 3000, "batch_output": 400, "batch_thinking": 250})
         self.assertIn("the wait ran out, so the batch was stopped", said)
@@ -306,15 +319,89 @@ class TheWaitRunsOut(City):
 
     def test_a_batch_that_wont_even_stop_is_left_and_every_site_is_asked_one_at_a_time(self):
         ai = FakeProvider(ends_after=None, ends_when_stopped=False)
-        report, _, _ = self.run_city(ai, LLM_BATCH="1", LLM_BATCH_WAIT_MIN="1")
+        report, cache, said = self.run_city(ai, LLM_BATCH="1", LLM_BATCH_WAIT_MIN="1")
         self.assertEqual(ai.kinds().count("stop"), 1)
         self.assertNotIn("results", ai.kinds())
         self.assertEqual(ai.clock, 60 + llm.BATCH_STOP_SECONDS)   # never longer than the wait plus the time to stop
         self.assertEqual(ai.kinds()[-3:], ["one", "one", "one"])
         self.assertEqual(set(self.outcomes(report).values()), {ss.EXTRACTED})
         self.assertEqual(report["sites"]["wings1.example"]["batch"], "no answer from the batch (no answer in time); asked again on its own")
-        self.assertEqual(report["ai_batch"], {"sites": 3, "sent": 3, "answered": 0, "fell_back": 3, "seconds": 240, "gave_up": True})
+        self.assertEqual(report["ai_batch"], {"sites": 3, "sent": 3, "answered": 0, "fell_back": 3, "seconds": 240, "gave_up": True, "left": 1})
+        self.assertEqual(report["ai_calls"], 6)   # it may still be answered and billed: the three stay counted
+        # ...and it is written down, so a later run can ask what it cost
+        self.assertEqual(cache["_batches_left"], {"msgbatch_01": "2026-11-16"})
+        self.assertIn("what it used is added on a later run", said)
+        self.assertIn("what it used is not in today's cost", health.batch_lines(report)[0])
+
+    def test_a_batch_left_unread_is_asked_about_on_the_next_run_and_its_tokens_are_counted(self):
+        first = FakeProvider(ends_after=None, ends_when_stopped=False)
+        self.run_city(first, LLM_BATCH="1", LLM_BATCH_WAIT_MIN="1")
+        # the next day it is still going: told to stop again, and kept
+        ai = FakeProvider(ends_after=None, ends_when_stopped=False)
+        report, cache, _ = self.run_city(ai, LLM_BATCH="1")
+        self.assertEqual(ai.kinds(), ["check", "stop"])
+        self.assertEqual(cache["_batches_left"], {"msgbatch_01": "2026-11-16"})
+        self.assertEqual(report["ai_calls"], 0)
+        # the day after it has ended, having answered sites 1 and 3: what they used is added, at the batch price
+        ai = FakeProvider(results={2: {"type": "canceled"}})
+        ai.batch = first.batch
+        report, cache, said = self.run_city(ai)   # (whatever the switch says by then)
+        self.assertEqual(ai.kinds(), ["check", "results"])
+        self.assertNotIn("_batches_left", cache)
+        self.assertEqual(report["ai_calls"], 0)
+        self.assertEqual(report["ai_tokens"], {"model": "claude-haiku-5-5", "input": 0, "output": 0, "thinking": 0,
+                                               "batch_input": 6000, "batch_output": 800, "batch_thinking": 500})
+        self.assertEqual(cache["_usage"], {"2026-11": 6})
+        self.assertEqual(cache["_tokens"]["2026-11"]["claude-haiku-5-5"],
+                         {"calls": 6, "input": 9600, "output": 2700, "thinking": 1800, "batch_input": 6000, "batch_output": 800, "batch_thinking": 500})
+        self.assertIn("The batch left unread on 2026-11-16 has ended: it used 6,800 tokens (half price)", said)
+        # and that is the end of it
+        ai = FakeProvider()
+        self.run_city(ai)
+        self.assertEqual(ai.said, [])
+
+    def test_a_batch_that_cant_be_asked_about_for_a_week_is_given_up_on(self):
+        (self.dir / "cache").mkdir()
+        (self.dir / "cache" / "sites.json").write_text(json.dumps({"_batches_left": {"msgbatch_01": "2026-11-12", "msgbatch_02": "2026-11-08"}}))
+        ai = FakeProvider()
+        def down(url, **kw):
+            raise requests.ConnectionError("no route")
+        ai.get = down
+        _, cache, said = self.run_city(ai)
+        self.assertEqual(cache["_batches_left"], {"msgbatch_01": "2026-11-12"})
+        self.assertIn("Giving up on the batch left unread on 2026-11-08", said)
+
+    def test_telling_it_to_stop_is_tried_again_when_it_didnt_get_through(self):
+        ai = FakeProvider(results={n: {"type": "canceled"} for n in (1, 2, 3)}, ends_after=None, stop_fails=2)
+        report, cache, _ = self.run_city(ai, LLM_BATCH="1", LLM_BATCH_WAIT_MIN="1")
+        self.assertEqual(ai.kinds()[:11], ["batch", "check", "check", "check", "stop-failed", "check", "stop-failed", "check", "stop", "check", "results"])
+        self.assertTrue(ai.stopped)
+        self.assertNotIn("_batches_left", cache)
+        self.assertEqual(report["ai_calls"], 3)
+
+    def test_results_that_cant_be_fetched_leave_the_batch_written_down(self):
+        ai = FakeProvider(results_fail=2)
+        report, cache, _ = self.run_city(ai, LLM_BATCH="1")
+        self.assertEqual(ai.kinds(), ["batch", "check", "results-failed", "results-failed", "one", "one", "one"])
+        self.assertEqual(cache["_batches_left"], {"msgbatch_01": "2026-11-16"})   # paid for and not read: asked about next run
         self.assertEqual(report["ai_calls"], 6)
+
+    def test_a_run_stopped_during_the_wait_stops_the_batch_and_has_saved_the_count(self):
+        ai = FakeProvider(ends_after=None)
+        waits, sleep = [0], ai.sleep
+        def stopped_by_hand(seconds):
+            waits[0] += 1
+            if waits[0] == 3:
+                raise KeyboardInterrupt
+            sleep(seconds)
+        ai.sleep = stopped_by_hand
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_city(ai, LLM_BATCH="1")
+        self.assertEqual(ai.kinds(), ["batch", "check", "check", "stop"])   # not left running with nobody to read it
+        cache = json.loads(self.city.cache.read_text())
+        self.assertEqual(cache["_usage"], {"2026-11": 3})                    # the requests handed over are in the month's count
+        self.assertEqual(cache["_batches_left"], {"msgbatch_01": "2026-11-16"})
+        self.assertNotIn("hash", cache.get("wings1.example", {}))            # nothing saved as read: every site is tried again
 
     def test_a_check_that_fails_in_passing_is_just_asked_again(self):
         ai = FakeProvider(ends_after=3)
@@ -332,7 +419,7 @@ class TheWaitRunsOut(City):
         self.assertEqual(report["ai_calls"], 3)
 
     def test_how_long_to_wait(self):
-        for raw, minutes in (("", 15), (" ", 15), ("25", 25), ("0.5", 1), ("0", 1), ("-3", 1), ("90", 40), ("soon", 15), ("nan", 15)):
+        for raw, minutes in (("", 15), (" ", 15), ("18", 18), ("0.5", 1), ("0", 1), ("-3", 1), ("25", 20), ("90", 20), ("soon", 15), ("nan", 15)):
             with mock.patch.dict(os.environ, {"LLM_BATCH_WAIT_MIN": raw}), mock.patch("builtins.print"):
                 self.assertEqual(llm.batch_wait_minutes(), minutes, raw)
         # the worst day must fit the reading step: every city waits, stops its batch, then reads as it does today
@@ -341,6 +428,9 @@ class TheWaitRunsOut(City):
         longest_run_so_far = 87
         n_cities = len(cities.all_cities())
         self.assertLessEqual(n_cities * (llm.BATCH_WAIT_MIN + llm.BATCH_STOP_SECONDS / 60) + longest_run_so_far, step_minutes)
+        # ...and so must the longest wait the variable is allowed to ask for, which is what the workflow tells the owner
+        self.assertLessEqual(n_cities * (llm.BATCH_WAIT_MOST + llm.BATCH_STOP_SECONDS / 60) + longest_run_so_far, step_minutes)
+        self.assertIn(f"{llm.BATCH_WAIT_MOST} at most", step)
 
 
 class TheBatchCantBeSent(City):
@@ -409,12 +499,68 @@ class TheLimits(City):
     def test_a_site_that_is_paused_or_unchanged_is_never_set_aside(self):
         self.run_city(FakeProvider(), LLM_BATCH="1")
         cache = json.loads(self.city.cache.read_text())
-        cache["wings2.example"]["hash"] = "changed"   # only this one has new text today
+        for n in (2, 3, 4):   # these three have new text today; site 1 is unchanged
+            cache[f"wings{n}.example"]["hash"] = "changed"
+        # site 3 is paused after an unreadable AI reply to this very text, site 4 because it keeps changing without news
+        cache["wings3.example"]["ai_fail"] = {"hash": scrape.fingerprint(TEXT.format(n=3)), "pv": llm.PROMPT_VERSION, "at": "2026-11-15",
+                                              "count": 1, "until": "2026-11-18"}
+        cache["wings4.example"]["quiet"] = {"pv": llm.PROMPT_VERSION, "count": 3, "until": "2026-11-20"}
         self.city.cache.write_text(json.dumps(cache))
         ai = FakeProvider()
         report, _, _ = self.run_city(ai, LLM_BATCH="1")
         self.assertEqual(ai.said[0], ("batch", [2]))
+        self.assertEqual(ai.kinds(), ["batch", "check", "results"])
+        self.assertEqual(self.outcomes(report), {1: ss.UNCHANGED, 2: ss.EXTRACTED, 3: ss.DEFERRED_AI_BACKOFF, 4: ss.DEFERRED_NOTHING_NEW})
         self.assertEqual(report["ai_calls"], 1)
+
+    def test_a_site_the_batch_didnt_bill_counts_once_as_with_the_switch_off(self):
+        off, off_cache, _ = self.run_city(FakeProvider(), max_calls="4")
+        self.start_again()
+        ai = FakeProvider(results={n: {"type": "canceled"} for n in (1, 2, 3, 4)}, ends_after=None)
+        on, cache, _ = self.run_city(ai, max_calls="4", LLM_BATCH="1", LLM_BATCH_WAIT_MIN="1")
+        self.assertEqual(ai.kinds().count("one"), 4)
+        self.assertEqual(self.outcomes(on), self.outcomes(off))   # every site read, at a run limit of 4
+        self.assertEqual((on["ai_calls"], off["ai_calls"]), (4, 4))
+        self.assertEqual(cache["_usage"], off_cache["_usage"])
+        self.assertEqual(on["ai_month"]["used"], 4)
+        # the same for requests that were refused or that the batch never got to in its day
+        for kind in (REFUSED, {"type": "expired"}):
+            self.start_again()
+            on, _, _ = self.run_city(FakeProvider(results={n: kind for n in (1, 2, 3, 4)}), max_calls="4", LLM_BATCH="1")
+            self.assertEqual((on["ai_calls"], set(self.outcomes(on).values())), (4, {ss.EXTRACTED}))
+
+    def test_reading_one_at_a_time_after_a_batch_keeps_to_the_run_limit(self):
+        # one unreadable reply, then a good one: two requests a site
+        def second_time_lucky():
+            asked = {}
+            def reply(n):
+                asked[n] = asked.get(n, 0) + 1
+                text = "Sorry" if asked[n] == 1 else deals_text(n)
+                return answer(body={"content": [{"type": "text", "text": text}], "usage": dict(ONE_AT_A_TIME)})
+            return reply
+        ai_off = FakeProvider(one_at_a_time=second_time_lucky())
+        off, _, _ = self.run_city(ai_off, max_calls="2")
+        self.start_again()
+        ai = FakeProvider(results={1: {"type": "canceled"}, 2: {"type": "canceled"}}, ends_after=None, one_at_a_time=second_time_lucky())
+        on, _, _ = self.run_city(ai, max_calls="2", LLM_BATCH="1", LLM_BATCH_WAIT_MIN="1")
+        self.assertEqual(ai.kinds().count("one"), ai_off.kinds().count("one"))   # 2: not a request past what the switch off sends
+        self.assertEqual(on["ai_calls"], off["ai_calls"])
+        self.assertEqual(self.outcomes(on), self.outcomes(off))
+        self.assertEqual(self.outcomes(on), {1: ss.EXTRACTED, 2: ss.DEFERRED_BUDGET, 3: ss.DEFERRED_BUDGET, 4: ss.DEFERRED_BUDGET})
+        self.assertIn("not asked again today: the limit on AI calls was reached", on["sites"]["wings2.example"]["batch"])
+        self.assertEqual(on["ai_batch"]["fell_back"], 1)
+
+    def test_a_batch_that_may_have_been_billed_doesnt_let_the_run_go_past_its_limits(self):
+        # The batch never ends, so its 4 requests stay counted. Each limit is reached: one site is asked again
+        # (its own batch request isn't held against it), the others wait, as sites past a limit do on any day.
+        for env in ({"max_calls": "4"}, {"MONTHLY_LLM_CALLS": "4"}):
+            self.start_again()
+            ai = FakeProvider(ends_after=None, ends_when_stopped=False)
+            on, cache, _ = self.run_city(ai, LLM_BATCH="1", LLM_BATCH_WAIT_MIN="1", **env)
+            self.assertEqual(ai.kinds().count("one"), 1, env)
+            self.assertEqual(self.outcomes(on), {1: ss.EXTRACTED, 2: ss.DEFERRED_BUDGET, 3: ss.DEFERRED_BUDGET, 4: ss.DEFERRED_BUDGET})
+            self.assertEqual(on["ai_calls"], 5)
+            self.assertNotIn("hash", cache.get("wings2.example", {}))   # not saved as read: tried again tomorrow
 
 
 class TheParts(unittest.TestCase):
@@ -438,7 +584,7 @@ class TheParts(unittest.TestCase):
             answers, info = llm.run_batch([("site-0", {"about": "wings1.example"}), ("site-1", {"about": "wings2.example"})])
         self.assertEqual(llm.requests_made, before)   # scrape.py counts each site as it sets it aside
         self.assertEqual(answers, {"site-0": deals_text(1), "site-1": deals_text(2)})
-        self.assertEqual(info, {"sent": 2, "seconds": 20, "gave_up": False, "no_answer": {}})
+        self.assertEqual(info, {"sent": 2, "seconds": 20, "gave_up": False, "no_answer": {}, "not_billed": [], "left": []})
 
     def test_the_daily_run_hands_the_two_github_variables_to_the_robot(self):
         workflow = (ROOT / ".github" / "workflows" / "daily.yml").read_text()

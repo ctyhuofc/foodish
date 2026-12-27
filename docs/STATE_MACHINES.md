@@ -182,20 +182,41 @@ decides each site where it always did. A site it sends to the AI (`call_ai`) is 
 the spot, and counted against `MAX_LLM_CALLS` and the month at that moment, so the limits stop the same sites.
 After the loop the sites set aside go as one batch (`llm.run_batch()`; each request is built by
 `llm.request_body()`, so the three switches above apply). The robot asks every 20 seconds whether the batch has
-ended, for at most `LLM_BATCH_WAIT_MIN` minutes per city (15 when not set, 40 at most); when the wait runs out
-it tells the batch to stop, gives it 3 more minutes to end, and takes the answers it has. Each answer goes
+ended, for at most `LLM_BATCH_WAIT_MIN` minutes per city (15 when not set, 20 at most); when the wait runs out
+it tells the batch to stop (and again at each check, if the provider couldn't be told), gives it 3 more minutes
+to end, and takes the answers it has. Each answer goes
 through the same code as a normal reply (`ai_answered()` in `run_city`: the checks, `quiet`, the report, the
 fingerprint), and its tokens are counted as batch tokens. A site with no usable answer (refused, stopped, never
 reached, or a reply that can't be read) is asked again with a normal request the same morning, so no site waits
-for tomorrow because of the batch; those requests count like any other, on top of the one counted when the site
-was set aside. If the AI then fails 3 times in a row the same way, the breaker stops the rest as on any day
-(`deferred_ai_stopped`). If the batch can't be handed over at all, every site is read one at a time; when the
+for tomorrow because of the batch; those requests count like any other. The one counted when the site was set
+aside is taken back when the provider says the request was refused, stopped or timed out (`errored`,
+`canceled`, `expired`: it does not bill those), so such a site counts once, as without the switch. It stays
+counted when the request was or may have been billed (a reply that can't be read, no result, a batch that
+never ended). The limits hold for these reads too: a site is asked again only while `MAX_LLM_CALLS` and the
+month's limit allow, not holding its own batch request against it, and otherwise ends `deferred_budget`; so a
+run goes over a limit by one site's tries at most. If the AI then fails 3 times in a row the same way, the
+breaker stops the rest as on any day (`deferred_ai_stopped`). If the batch can't be handed over at all, every site is read one at a time; when the
 provider said no (so nothing was sent) the set-aside counts are taken back and the day counts exactly as it
 would without the switch. The report says how it went (`ai_batch`: `sites`, `sent`, `answered`, `fell_back`,
 `seconds`, `gave_up`, and `not_sent` with the reason; a site that was asked again has `batch` on its own line),
-and the Summary has a line for it. The default wait is 15 minutes and not more because the reading step has 160
+and the Summary has a line for it. The default wait is 15 minutes because the reading step has 160
 minutes for all cities: on a day when every batch is slow, three cities each wait 18 minutes and are then read
-as they are today (87 minutes at the longest so far).
+as they are today (87 minutes at the longest so far). 20 is the most that is taken, because from 22 minutes
+that sum no longer fits and the step would be stopped partway through a city.
+
+A batch is never left unrecorded. Before the wait, the month's count and the batch's name are written to the
+city's cache (`_batches_left`: name and day), and if the run is stopped during the wait the batch is told to
+stop on the way out. A batch that still hasn't ended when the robot stops waiting, or whose results can't be
+fetched, stays in `_batches_left` (the report's `ai_batch` has `left`). The next run asks about it first
+(`scrape.settle_batches_left()`, `llm.settle_batch()`): once it has ended, the tokens it used are added to
+that run's and the month's, at the batch price; if it is still going it is told to stop again. Its answers
+are not used, because its sites have been read since.
+
+With `LLM_CACHE` as well: in a batch the provider works on many reads at once, so fewer of them find the saved
+instructions than when they are read one after another (the provider says 30 to 98 in 100). A read that
+doesn't find them pays a quarter more for the instructions instead of a tenth; below about 22 in 100 the
+instructions cost more than with `LLM_CACHE` not set. The AI settings test sends one request at a time, so its
+figure for the cache settings is not what a batch gets; the Summary's cache figures are what a run really got.
 
 A site whose text gets an **unreadable AI reply** (twice in one
 call) is remembered on its cache entry (`ai_fail`: fingerprint, AI instructions version, date, how many times

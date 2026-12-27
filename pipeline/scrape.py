@@ -1522,6 +1522,43 @@ def tokens_elsewhere(city, month):
     return total
 
 
+# How many days the robot goes on asking about a batch it couldn't read. The provider ends every batch within
+# a day and keeps the results for 29; after a week of not getting through, it is given up on.
+BATCH_LEFT_DAYS = 7
+
+
+def settle_batches_left(cache):
+    """A batch the robot stopped waiting for, or was stopped in the middle of, may have gone on being answered
+    and billed, at half price, with its sites read again one at a time. Its name was kept in the city's cache
+    ("_batches_left": {name: the day it was sent}). Here, on a later run, the provider is asked what it used
+    (llm.settle_batch): the tokens are added to this run's, so the Summary's cost for the month matches the
+    bill. One that is still going is told to stop again and asked about on the next run. The requests
+    themselves were counted on the day. Nothing is left, as on any day without LLM_BATCH: nothing happens."""
+    left = cache.get("_batches_left")
+    if not isinstance(left, dict) or not left:
+        cache.pop("_batches_left", None)
+        return
+    if os.environ.get("LLM_PROVIDER", "anthropic") != "anthropic":
+        return
+    too_old = (dt.date.fromisoformat(TODAY) - dt.timedelta(days=BATCH_LEFT_DAYS)).isoformat()
+    for batch_id, day in list(left.items()):
+        before = dict(llm.tokens_used)
+        try:
+            done = llm.settle_batch(batch_id)
+        except Exception as e:  # noqa: BLE001
+            done = False
+            print(f"  ! Couldn't ask about the batch left unread on {day}: {str(e)[:200] or type(e).__name__}")
+        if done:
+            tokens = sum(llm.tokens_used[k] - before[k] for k in ("batch_input", "batch_cache_write", "batch_cache_read", "batch_output"))
+            print(f"The batch left unread on {day} has ended: it used {tokens:,} tokens (half price), now added to the AI's use.")
+            del left[batch_id]
+        elif str(day) < too_old:
+            print(f"  ! Giving up on the batch left unread on {day}: no answer about it for {BATCH_LEFT_DAYS} days. What it cost is not in the Summary.")
+            del left[batch_id]
+    if not left:
+        del cache["_batches_left"]
+
+
 def run_city(city, args):
     """Read one city's restaurant websites and publish its deals file."""
     max_calls = int(os.environ.get("MAX_LLM_CALLS", "400"))        # per city, per run
@@ -1537,6 +1574,7 @@ def run_city(city, args):
     own_usage = usage.get(month, 0)
     used_this_month = own_usage + used_elsewhere(city, month)
     tokens_before = dict(llm.tokens_used)  # what the AI's replies say they used, so far (this city's share is the difference)
+    settle_batches_left(cache)  # only when an earlier run left a batch unread (LLM_BATCH=1): what did it cost?
 
     sites = group_sites(restaurants)
     for k, info in sites.items():  # a website that used to be read as one and is now read per business
@@ -1706,10 +1744,23 @@ def run_city(city, args):
         named = {f"site-{n}": item for n, item in enumerate(set_aside)}
         answers, late = {}, []
         batch = {"sites": len(set_aside), "sent": 0, "answered": 0, "fell_back": 0, "seconds": 0, "gave_up": False}
+        counted = set(named)  # the sites whose batch request is (still) in `calls`
+        handed = []           # the provider's names for this run's batches
+
+        def batch_handed_over(ids):
+            # Written down before the wait: the month's count so far, and the batch's name. If the run is
+            # stopped while it waits (by hand, or the step runs out of time), the requests handed over are
+            # still in the month's count, and the next run can ask what the batch cost (settle_batches_left).
+            handed.extend(ids)
+            cache["_batches_left"] = {**cache.get("_batches_left", {}), **{batch_id: TODAY for batch_id in ids}}
+            usage[month] = own_usage + calls
+            write_whole(city.cache, json.dumps(cache, ensure_ascii=False, indent=0))
+
         try:
             answers, info = llm.run_batch([
                 (name, llm.request_body(sorted({b["name"] for b in sites[k]["branches"]})[0], sites[k]["url"], text,
-                                        city=city.name, region=city.region)) for name, (k, text, entry, h) in named.items()])
+                                        city=city.name, region=city.region)) for name, (k, text, entry, h) in named.items()],
+                handed_over=batch_handed_over)
         except Exception as e:  # noqa: BLE001
             msg = str(e)[:300] or type(e).__name__
             batch["not_sent"] = msg
@@ -1718,9 +1769,23 @@ def run_city(city, args):
                 # The provider answered "no": nothing was sent, so these don't count as requests after all.
                 # (No answer at all leaves it unknown, and then they stay counted, to be safe.)
                 calls -= len(set_aside)
+                counted = set()
             print(f"  ! The batch couldn't be sent ({msg}). Reading these {len(set_aside)} sites one at a time instead.")
         else:
             batch.update(sent=info["sent"], seconds=info["seconds"], gave_up=info["gave_up"])
+            # A request the provider says it never answered (refused, stopped, or it ran out of time) is not
+            # billed, so it doesn't count as a request after all: asked again below, the site counts once, as
+            # it would without the switch. One with no word either way stays counted, to be safe.
+            counted -= set(info["not_billed"])
+            calls -= len(named) - len(counted)
+            # The batches that have been read are done with. One that wasn't stays written down for the next run.
+            still_left = {batch_id: day for batch_id, day in cache.get("_batches_left", {}).items()
+                          if batch_id in info["left"] or batch_id not in handed}
+            cache.pop("_batches_left", None)
+            if still_left:
+                cache["_batches_left"] = still_left
+            if info["left"]:
+                batch["left"] = len(info["left"])  # what these used isn't known yet: a later run adds it
         for name, (k, text, entry, h) in named.items():
             try:
                 raw = llm.parse_reply(answers[name]) if name in answers else None
@@ -1735,6 +1800,15 @@ def run_city(city, args):
             if breaker.stopped:  # the AI is refusing everything: as on any day, the rest wait for tomorrow
                 finish(k, entry, ss.DEFERRED_AI_STOPPED)
                 continue
+            # The limits hold here as in the loop above. A site's own batch request, if it is still counted,
+            # isn't held against it: the site was within the limits when it was set aside, and asking again is
+            # the second try it would get on any day. So the most a run goes over a limit is one site's tries.
+            own = 1 if name in counted else 0
+            if not (calls - own < max_calls and used_this_month + calls - own < monthly_cap):
+                why = "the batch couldn't be sent" if "not_sent" in batch else f"no answer from the batch ({info['no_answer'].get(name, 'no result')})"
+                report[k]["batch"] = f"{why}; not asked again today: the limit on AI calls was reached"
+                finish(k, entry, ss.DEFERRED_BUDGET)
+                continue
             if "not_sent" not in batch:
                 report[k]["batch"] = f"no answer from the batch ({info['no_answer'].get(name, 'no result')}); asked again on its own"
             batch["fell_back"] += 1
@@ -1743,7 +1817,9 @@ def run_city(city, args):
         if "not_sent" not in batch:
             print(f"AI reads by batch (half price): {batch['answered']} of {batch['sent']} answered in {took}"
                   + (f" · the wait ran out, so the batch was stopped" if batch["gave_up"] else "")
-                  + (f" · {len(late)} had no usable answer: {batch['fell_back']} asked again one at a time" if late else ""))
+                  + (f" · {len(late)} had no usable answer: {batch['fell_back']} asked again one at a time" if late else "")
+                  + (" · the batch had not ended (or its results couldn't be fetched): what it used is added on a later run, once it is known"
+                     if batch.get("left") else ""))
     ai_stopped = breaker.stopped_with
 
     usage[month] = own_usage + calls  # AI requests sent this month, including ones that failed
@@ -1751,7 +1827,7 @@ def run_city(city, args):
     # total by model beside "_usage", so health.py can say what the month has cost. "_usage" stays as it is.
     used_now = {k: llm.tokens_used[k] - n for k, n in tokens_before.items()}
     used_now = {k: n for k, n in used_now.items() if n or k in ALWAYS_COUNTED}
-    if calls:
+    if calls or any(used_now.values()):  # (tokens without calls: a batch left unread by an earlier run, settled today)
         add_tokens(cache.setdefault("_tokens", {}).setdefault(month, {}), {llm.model(): {"calls": calls, **used_now}})
     month_tokens = add_tokens(tokens_elsewhere(city, month), cache.get("_tokens", {}).get(month, {}))
 
@@ -1768,7 +1844,8 @@ def run_city(city, args):
          "ai_month": {"month": month, "used": used_this_month + calls, "limit": monthly_cap, "run_limit": max_calls},
          "ai_month_tokens": month_tokens,  # what the month's calls used, all cities together, by model
          # LLM_BATCH=1 and something to read: how many sites went by batch, how many it answered, how long
-         # it took, how many were asked again one at a time ("not_sent": why it couldn't be sent at all)
+         # it took, how many were asked again one at a time ("not_sent": why it couldn't be sent at all;
+         # "left": batches whose results weren't read, so what they used is not in this run's tokens yet)
          **({"ai_batch": batch} if batch else {}),
          "status_counts": dict(status),
          "outcome_counts": {o: outcomes.get(o, 0) for o in ss.OUTCOMES}, "sites": report}, indent=1, ensure_ascii=False))

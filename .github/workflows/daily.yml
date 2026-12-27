@@ -90,8 +90,10 @@ jobs:
           LLM_THINKING: ${{ vars.LLM_THINKING }}
           LLM_CACHE: ${{ vars.LLM_CACHE }}
           # LLM_BATCH 1: a city's changed sites go to the AI together as one batch, at half the price. The robot
-          # waits up to LLM_BATCH_WAIT_MIN minutes per city for the answers (15 when not set, 40 at most), then
-          # reads whatever has no answer one at a time, as it does today. Not set: one at a time, as always.
+          # waits up to LLM_BATCH_WAIT_MIN minutes per city for the answers (15 when not set, 20 at most: more
+          # would not fit this step's time limit on a day when every city's batch is slow), then reads
+          # whatever has no answer one at a time, as it does today. Not set: one at a time, as always.
+          # With LLM_CACHE as well, fewer reads find the saved instructions than when read one at a time.
           LLM_BATCH: ${{ vars.LLM_BATCH }}
           LLM_BATCH_WAIT_MIN: ${{ vars.LLM_BATCH_WAIT_MIN }}
         run: python pipeline/scrape.py ${{ steps.plan.outputs.scrape_cities }}
