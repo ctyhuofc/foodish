@@ -10,6 +10,9 @@ Why it's cheap:
     The same lines in another order are not a change (see fingerprint).
   * Keyword pre-filter — pages with no price/deal words never reach the AI.
   * Hard caps — MAX_LLM_CALLS per run and MONTHLY_LLM_CALLS per month.
+  * Optionally (LLM_BATCH=1), a city's changed sites go to the AI together as one batch, at half the
+    price, instead of one request at a time. Which sites are read, and how often, stays the same; a site
+    the batch has no answer for is read the normal way the same morning (see run_city, step 2).
 
 Usage:  python pipeline/scrape.py                      (every city; needs LLM_API_KEY in the environment)
         python pipeline/scrape.py vancouver            (one city)
@@ -1574,6 +1577,62 @@ def run_city(city, args):
     #    site_state.next_step(); every site ends the run with one named outcome in report.json.
     calls = changed = failed = 0
     breaker = ss.AIBreaker()
+    # LLM_BATCH=1: a site that is to be read by the AI isn't sent at once. It is set aside, and after the
+    # loop all of them go together as one batch (2b below). Not set: each is asked on the spot, as always.
+    by_batch = llm.batch_on()
+    set_aside = []  # (site, its text, its saved entry, the text's fingerprint)
+
+    def finish(k, entry, outcome):
+        report[k]["outcome"] = outcome
+        if outcome in ss.SEEN_TODAY:
+            entry["seen_at"] = TODAY  # "last seen on their site": not moved on for a site that is only waiting
+
+    def ai_answered(k, text, entry, h, raw):
+        """The AI's deals for one site, whichever way they came: checked, saved, and noted in the report."""
+        nonlocal changed
+        breaker.success()
+        kept = [x for x in (clean_or_drop(d, sites[k]["url"], text, city_today) for d in raw) if x]
+        # a page that changes every day without anything new is read weekly (site_state.nothing_new)
+        quiet = ss.nothing_new(entry.get("quiet"), ss.same_deals(entry.get("deals"), kept[:6]), PROMPT_VERSION, TODAY)
+        entry.pop("ai_fail", None)
+        entry.pop("quiet", None)
+        if quiet:
+            entry["quiet"] = quiet
+            if quiet.get("until"):
+                report[k]["weekly_until"] = quiet["until"]
+        entry.update(hash=h, pv=PROMPT_VERSION, checked_at=TODAY, deals=kept[:6])
+        report[k]["result"] = f"{len(entry['deals'])} deals"
+        if len(kept) < len(raw):  # price or quote not on the page, unreadable days, ...
+            report[k]["dropped"] = len(raw) - len(kept)
+        cache[k] = entry
+        changed += 1
+        return ss.EXTRACTED
+
+    def ask_now(k, text, entry, h):
+        """One site to the AI, one request at a time, and what came of it."""
+        nonlocal calls
+        names = sorted({b["name"] for b in sites[k]["branches"]})
+        sent_before = llm.requests_made
+        try:
+            raw = extract_deals(names[0], sites[k]["url"], text, city=city.name, region=city.region)
+        except Exception as e:  # noqa: BLE001
+            msg = str(e)[:300]
+            print(f"  ! AI error on {k}: {msg}")
+            report[k]["result"] = f"AI error: {msg}"
+            if isinstance(e, UnreadableReply):  # this text confuses the AI: don't pay to ask again tomorrow
+                entry["ai_fail"] = ss.ai_failed(entry.get("ai_fail"), h, PROMPT_VERSION, TODAY)
+                report[k]["retry_from"] = entry["ai_fail"]["until"]
+                cache[k] = entry
+            breaker.failure(msg)
+            if breaker.stopped:
+                print(f"Stopping AI calls: the same error {ss.SAME_ERROR_LIMIT} times in a row -> {msg}")
+            return ss.AI_ERROR
+        else:
+            return ai_answered(k, text, entry, h, raw)
+        finally:
+            # every request sent counts toward both limits, failed ones too (up to 3 per site)
+            calls += llm.requests_made - sent_before
+
     stale_before = (dt.date.today() - dt.timedelta(days=STALE_DAYS)).isoformat()
     nothing = (fingerprint(""), hashlib.sha256(b"").hexdigest())  # the fingerprint of a page with no deal text: new kind, old kind
     for k in keys:
@@ -1628,48 +1687,63 @@ def run_city(city, args):
                 entry.pop("quiet", None)
                 cache[k] = entry
             elif step.action == ss.CALL_AI:
-                names = sorted({b["name"] for b in sites[k]["branches"]})
-                sent_before = llm.requests_made
-                try:
-                    raw = extract_deals(names[0], sites[k]["url"], text, city=city.name, region=city.region)
-                except Exception as e:  # noqa: BLE001
-                    msg = str(e)[:300]
-                    print(f"  ! AI error on {k}: {msg}")
-                    report[k]["result"] = f"AI error: {msg}"
-                    outcome = ss.AI_ERROR
-                    if isinstance(e, UnreadableReply):  # this text confuses the AI: don't pay to ask again tomorrow
-                        entry["ai_fail"] = ss.ai_failed(entry.get("ai_fail"), h, PROMPT_VERSION, TODAY)
-                        report[k]["retry_from"] = entry["ai_fail"]["until"]
-                        cache[k] = entry
-                    breaker.failure(msg)
-                    if breaker.stopped:
-                        print(f"Stopping AI calls: the same error {ss.SAME_ERROR_LIMIT} times in a row -> {msg}")
-                else:
-                    breaker.success()
-                    kept = [x for x in (clean_or_drop(d, sites[k]["url"], text, city_today) for d in raw) if x]
-                    # a page that changes every day without anything new is read weekly (site_state.nothing_new)
-                    quiet = ss.nothing_new(entry.get("quiet"), ss.same_deals(entry.get("deals"), kept[:6]), PROMPT_VERSION, TODAY)
-                    entry.pop("ai_fail", None)
-                    entry.pop("quiet", None)
-                    if quiet:
-                        entry["quiet"] = quiet
-                        if quiet.get("until"):
-                            report[k]["weekly_until"] = quiet["until"]
-                    entry.update(hash=h, pv=PROMPT_VERSION, checked_at=TODAY, deals=kept[:6])
-                    report[k]["result"] = f"{len(entry['deals'])} deals"
-                    if len(kept) < len(raw):  # price or quote not on the page, unreadable days, ...
-                        report[k]["dropped"] = len(raw) - len(kept)
-                    cache[k] = entry
-                    changed += 1
-                    outcome = ss.EXTRACTED
-                finally:
-                    # every request sent counts toward both limits, failed ones too (up to 3 per site)
-                    calls += llm.requests_made - sent_before
+                if by_batch:
+                    # Counted now, as a request is: the limits stop the same sites they would stop today.
+                    set_aside.append((k, text, entry, h))
+                    calls += 1
+                    continue  # its outcome is written once the batch is back (2b)
+                outcome = ask_now(k, text, entry, h)
             # KEEP (deferred): the new fingerprint isn't saved, so tomorrow's run tries the AI again
             # (deferred_ai_backoff and deferred_nothing_new: once the pause is over)
-        report[k]["outcome"] = outcome
-        if outcome in ss.SEEN_TODAY:
-            entry["seen_at"] = TODAY  # "last seen on their site": not moved on for a site that is only waiting
+        finish(k, entry, outcome)
+
+    # 2b) LLM_BATCH=1: the sites set aside go to the AI together, at half the price (llm.run_batch). An answer
+    #     is treated exactly as a normal one. A site the batch has no answer for (refused, stopped because the
+    #     wait ran out, or a reply that can't be read) is asked again with a normal request, now, so no site
+    #     waits for tomorrow because of the batch. If the batch can't be handed over at all, every site is.
+    batch = None
+    if set_aside:
+        named = {f"site-{n}": item for n, item in enumerate(set_aside)}
+        answers, late = {}, []
+        batch = {"sites": len(set_aside), "sent": 0, "answered": 0, "fell_back": 0, "seconds": 0, "gave_up": False}
+        try:
+            answers, info = llm.run_batch([
+                (name, llm.request_body(sorted({b["name"] for b in sites[k]["branches"]})[0], sites[k]["url"], text,
+                                        city=city.name, region=city.region)) for name, (k, text, entry, h) in named.items()])
+        except Exception as e:  # noqa: BLE001
+            msg = str(e)[:300] or type(e).__name__
+            batch["not_sent"] = msg
+            info = {"no_answer": {}}
+            if getattr(e, "status", 0):
+                # The provider answered "no": nothing was sent, so these don't count as requests after all.
+                # (No answer at all leaves it unknown, and then they stay counted, to be safe.)
+                calls -= len(set_aside)
+            print(f"  ! The batch couldn't be sent ({msg}). Reading these {len(set_aside)} sites one at a time instead.")
+        else:
+            batch.update(sent=info["sent"], seconds=info["seconds"], gave_up=info["gave_up"])
+        for name, (k, text, entry, h) in named.items():
+            try:
+                raw = llm.parse_reply(answers[name]) if name in answers else None
+            except llm.LLMError:
+                raw, info["no_answer"][name] = None, "its reply couldn't be read"
+            if raw is None:
+                late.append((name, k, text, entry, h))
+            else:
+                batch["answered"] += 1
+                finish(k, entry, ai_answered(k, text, entry, h, raw))
+        for name, k, text, entry, h in late:
+            if breaker.stopped:  # the AI is refusing everything: as on any day, the rest wait for tomorrow
+                finish(k, entry, ss.DEFERRED_AI_STOPPED)
+                continue
+            if "not_sent" not in batch:
+                report[k]["batch"] = f"no answer from the batch ({info['no_answer'].get(name, 'no result')}); asked again on its own"
+            batch["fell_back"] += 1
+            finish(k, entry, ask_now(k, text, entry, h))
+        took = f"{batch['seconds'] // 60} min {batch['seconds'] % 60} s"
+        if "not_sent" not in batch:
+            print(f"AI reads by batch (half price): {batch['answered']} of {batch['sent']} answered in {took}"
+                  + (f" · the wait ran out, so the batch was stopped" if batch["gave_up"] else "")
+                  + (f" · {len(late)} had no usable answer: {batch['fell_back']} asked again one at a time" if late else ""))
     ai_stopped = breaker.stopped_with
 
     usage[month] = own_usage + calls  # AI requests sent this month, including ones that failed
@@ -1693,6 +1767,9 @@ def run_city(city, args):
          # the month's budget is one for all cities; health.py says so when it is used up
          "ai_month": {"month": month, "used": used_this_month + calls, "limit": monthly_cap, "run_limit": max_calls},
          "ai_month_tokens": month_tokens,  # what the month's calls used, all cities together, by model
+         # LLM_BATCH=1 and something to read: how many sites went by batch, how many it answered, how long
+         # it took, how many were asked again one at a time ("not_sent": why it couldn't be sent at all)
+         **({"ai_batch": batch} if batch else {}),
          "status_counts": dict(status),
          "outcome_counts": {o: outcomes.get(o, 0) for o in ss.OUTCOMES}, "sites": report}, indent=1, ensure_ascii=False))
     # Saved here, before publishing: today's AI answers and the month's count are paid for, so nothing that

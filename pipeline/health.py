@@ -206,6 +206,27 @@ def run_cost_lines(report: dict) -> list[str]:
         return []
 
 
+def batch_lines(report: dict) -> list[str]:
+    """How the run's AI reads went when they were sent together as a batch (LLM_BATCH=1; the report's
+    "ai_batch"): how many the batch answered, how long it took, and how many had to be asked again one at a
+    time. Nothing for a run without a batch."""
+    b = report.get("ai_batch")
+    try:
+        if b.get("not_sent"):
+            return [f"- **AI reads by batch:** ⚠️ the batch couldn't be sent today ({str(b['not_sent'])[:200]}), so all "
+                    f"{int(b['sites']):,} sites were read one at a time, at the full price"]
+        minutes, seconds = divmod(int(b["seconds"]), 60)
+        line = (f"- **AI reads by batch (half price):** {int(b['answered']):,} of {int(b['sent']):,} answered in "
+                + (f"{minutes} min {seconds} s" if minutes else f"{seconds} s"))
+        if b.get("gave_up"):
+            line += " · ⚠️ the wait ran out, so the batch was stopped"
+        if int(b["fell_back"]) > 0:
+            line += f" · {int(b['fell_back']):,} had no usable answer and were asked again one at a time, at the full price"
+        return [line]
+    except (TypeError, KeyError, ValueError, AttributeError):
+        return []
+
+
 def month_cost_lines(ai_month: dict | None, by_model: dict | None) -> list[str]:
     """What the month's AI calls have cost so far, all cities together (by_model: the report's
     "ai_month_tokens"). Calls made before tokens were recorded (only in the month this went live) aren't in
@@ -238,6 +259,7 @@ def summary(city: cities.City) -> list[str]:
     lines.append(f"- **Websites read:** {ok} of {total} ({ok * 100 // total}%)")
     lines.append(f"- **AI calls this run:** {report.get('ai_calls', 0)}" + (f" · ⚠️ stopped: {report['ai_stopped']}" if report.get("ai_stopped") else ""))
     lines += run_cost_lines(report)
+    lines += batch_lines(report)
     # Per-site outcomes (pipeline/site_state.py). Older reports don't have them.
     oc = report.get("outcome_counts") or {}
     if oc:

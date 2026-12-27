@@ -89,6 +89,11 @@ jobs:
           LLM_EFFORT: ${{ vars.LLM_EFFORT }}
           LLM_THINKING: ${{ vars.LLM_THINKING }}
           LLM_CACHE: ${{ vars.LLM_CACHE }}
+          # LLM_BATCH 1: a city's changed sites go to the AI together as one batch, at half the price. The robot
+          # waits up to LLM_BATCH_WAIT_MIN minutes per city for the answers (15 when not set, 40 at most), then
+          # reads whatever has no answer one at a time, as it does today. Not set: one at a time, as always.
+          LLM_BATCH: ${{ vars.LLM_BATCH }}
+          LLM_BATCH_WAIT_MIN: ${{ vars.LLM_BATCH_WAIT_MIN }}
         run: python pipeline/scrape.py ${{ steps.plan.outputs.scrape_cities }}
 
       - name: Build search-friendly deal pages (site/deals, site/<city>/deals, sitemap.xml)

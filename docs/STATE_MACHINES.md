@@ -174,7 +174,30 @@ turns it into dollars at list price (`health.py`: `LIST_PRICES`, a cache read at
 dearer, a batch at half). Three GitHub variables make a read cheaper without reading any site less often, and
 each changes nothing until it is set (`llm.switches()`, `llm.request_body()`): `LLM_EFFORT` (low, medium or
 high), `LLM_THINKING` (off) and `LLM_CACHE` (1: the fixed instructions are sent apart from the restaurant, so
-the provider bills them at the cache price). A site whose text gets an **unreadable AI reply** (twice in one
+the provider bills them at the cache price).
+
+**Sending a city's reads together** (`LLM_BATCH` = 1; Anthropic only; changes nothing until it is set). The
+provider charges half for requests handed over as a batch and answered some minutes later. `next_step()` still
+decides each site where it always did. A site it sends to the AI (`call_ai`) is set aside instead of asked on
+the spot, and counted against `MAX_LLM_CALLS` and the month at that moment, so the limits stop the same sites.
+After the loop the sites set aside go as one batch (`llm.run_batch()`; each request is built by
+`llm.request_body()`, so the three switches above apply). The robot asks every 20 seconds whether the batch has
+ended, for at most `LLM_BATCH_WAIT_MIN` minutes per city (15 when not set, 40 at most); when the wait runs out
+it tells the batch to stop, gives it 3 more minutes to end, and takes the answers it has. Each answer goes
+through the same code as a normal reply (`ai_answered()` in `run_city`: the checks, `quiet`, the report, the
+fingerprint), and its tokens are counted as batch tokens. A site with no usable answer (refused, stopped, never
+reached, or a reply that can't be read) is asked again with a normal request the same morning, so no site waits
+for tomorrow because of the batch; those requests count like any other, on top of the one counted when the site
+was set aside. If the AI then fails 3 times in a row the same way, the breaker stops the rest as on any day
+(`deferred_ai_stopped`). If the batch can't be handed over at all, every site is read one at a time; when the
+provider said no (so nothing was sent) the set-aside counts are taken back and the day counts exactly as it
+would without the switch. The report says how it went (`ai_batch`: `sites`, `sent`, `answered`, `fell_back`,
+`seconds`, `gave_up`, and `not_sent` with the reason; a site that was asked again has `batch` on its own line),
+and the Summary has a line for it. The default wait is 15 minutes and not more because the reading step has 160
+minutes for all cities: on a day when every batch is slow, three cities each wait 18 minutes and are then read
+as they are today (87 minutes at the longest so far).
+
+A site whose text gets an **unreadable AI reply** (twice in one
 call) is remembered on its cache entry (`ai_fail`: fingerprint, AI instructions version, date, how many times
 in a row, `until`), and `next_step()` gives `deferred_ai_backoff` for that same text until `until`: 3 days
 after the first failure, 14 after the next ones. New text, or new AI instructions, are tried at once; a

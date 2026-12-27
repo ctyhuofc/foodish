@@ -8,6 +8,11 @@ Three switches make a read cheaper (anthropic only; each does nothing when it is
   LLM_EFFORT=low|medium|high   how hard the model works on each read (it thinks less at "low")
   LLM_THINKING=off             the model answers without thinking first
   LLM_CACHE=1                  the fixed instructions are billed at the cache price after the first read
+
+A fourth sends a city's reads together instead of one at a time, at half the price (anthropic only; see run_batch()):
+  LLM_BATCH=1                  scrape.py sets a city's changed sites aside and sends them as one batch
+  LLM_BATCH_WAIT_MIN=15        the longest it waits for that batch, in minutes (1 to 40), before reading the
+                               sites that have no answer yet one at a time, as always
 """
 import datetime as dt
 import json
@@ -152,7 +157,7 @@ def count_anthropic_reply(body, batch=False):
 
 # The switches that make a read cheaper, and the values each one takes. Anything else is treated as "not
 # set" and said once in the run's output, so a typo in a GitHub variable never stops the robot.
-_SWITCHES = {"LLM_EFFORT": ("low", "medium", "high"), "LLM_THINKING": ("off",), "LLM_CACHE": ("1",)}
+_SWITCHES = {"LLM_EFFORT": ("low", "medium", "high"), "LLM_THINKING": ("off",), "LLM_CACHE": ("1",), "LLM_BATCH": ("1",)}
 _noted = set()  # the switches whose odd value has been mentioned already this run
 
 
@@ -229,7 +234,7 @@ def _call_anthropic(body):
     """Send one request_body() and give back the text of the answer."""
     r = requests.post(
         "https://api.anthropic.com/v1/messages",
-        headers={"x-api-key": os.environ["LLM_API_KEY"], "anthropic-version": "2023-06-01", "content-type": "application/json"},
+        headers=_anthropic_headers(),
         json=body,
         timeout=90,
     )
@@ -237,6 +242,196 @@ def _call_anthropic(body):
     reply = r.json()
     count_anthropic_reply(reply)
     return "".join(b.get("text", "") for b in reply["content"])
+
+
+# ---- a city's reads sent together (LLM_BATCH=1): half the price, and the answers come some minutes later ----
+# Anthropic's "Message Batches": one request hands over many ordinary requests, each with a name of ours
+# ("custom_id"). They are worked through in the background. We ask how the batch is doing until its
+# "processing_status" is "ended", then fetch the results: one line of JSON per request, in any order, each with
+# our name and a result that "succeeded" (the reply, as a normal call gives it), "errored", was "canceled" or
+# "expired". Only the ones that succeeded are billed. A batch that is told to stop ("cancel") still ends, a
+# little later, with the results it had got to.
+BATCHES = "https://api.anthropic.com/v1/messages/batches"
+# How long to wait for one city's batch, in minutes, when LLM_BATCH_WAIT_MIN doesn't say. Most batches are done
+# in a few minutes, but the provider only promises "within a day". The robot's reading step has 160 minutes for
+# all the cities (daily.yml) and the longest run so far took 87. On the worst day every city waits this long,
+# then BATCH_STOP_SECONDS more, and then reads every site one at a time as it does today: with three cities
+# that is 3 x 18 = 54 minutes on top, which still fits. At 40 minutes a city it would not, on such a day.
+BATCH_WAIT_MIN = 15
+BATCH_WAIT_MOST = 40        # LLM_BATCH_WAIT_MIN is never taken as more than this
+BATCH_CHECK_SECONDS = 20    # how often the robot asks whether the batch has ended
+BATCH_STOP_SECONDS = 180    # after telling a batch to stop, how long to wait for it to end with what it has
+BATCH_MOST_REQUESTS = 100_000    # the provider's limits for one batch: this many requests,
+BATCH_MOST_BYTES = 200_000_000   # and 256 MB (kept well under). A city's reads are a few MB at most.
+_clock = time.monotonic     # the clock the wait is measured on (the tests put their own here)
+_BATCH_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")  # a batch's name goes into an address: nothing else is let in
+
+
+def _anthropic_headers():
+    return {"x-api-key": os.environ["LLM_API_KEY"], "anthropic-version": "2023-06-01", "content-type": "application/json"}
+
+
+def batch_on():
+    """True when a city's reads are to go as one batch: LLM_BATCH=1, and the provider is Anthropic (the
+    other kind of provider is asked one request at a time whatever this says)."""
+    return os.environ.get("LLM_PROVIDER", "anthropic") == "anthropic" and _switch("LLM_BATCH") == "1"
+
+
+def batch_wait_minutes():
+    """LLM_BATCH_WAIT_MIN as a number from 1 to BATCH_WAIT_MOST. Not set, or not a number: BATCH_WAIT_MIN."""
+    raw = (os.environ.get("LLM_BATCH_WAIT_MIN") or "").strip()
+    if not raw:
+        return BATCH_WAIT_MIN
+    try:
+        minutes = float(raw)
+        if minutes != minutes:  # "nan"
+            raise ValueError(raw)
+    except ValueError:
+        if "LLM_BATCH_WAIT_MIN" not in _noted:
+            _noted.add("LLM_BATCH_WAIT_MIN")
+            print(f"  ! LLM_BATCH_WAIT_MIN is set to {raw[:20]!r}, which isn't a number of minutes. Waiting {BATCH_WAIT_MIN} minutes, as if it were not set.")
+        return BATCH_WAIT_MIN
+    return min(max(minutes, 1), BATCH_WAIT_MOST)
+
+
+def _batch_parts(entries):
+    """The requests in as few batches as the provider's size limits allow: one, for any city so far."""
+    parts, size = [[]], 0
+    for custom_id, body in entries:
+        n = len(json.dumps(body)) + 100
+        if parts[-1] and (len(parts[-1]) >= BATCH_MOST_REQUESTS or size + n > BATCH_MOST_BYTES):
+            parts.append([])
+            size = 0
+        parts[-1].append({"custom_id": custom_id, "params": body})
+        size += n
+    return parts
+
+
+def _batch_address(batch_id, more=""):
+    if not isinstance(batch_id, str) or not _BATCH_ID.fullmatch(batch_id):
+        raise LLMError(f"the AI provider gave the batch a name we can't use: {str(batch_id)[:40]!r}")
+    return f"{BATCHES}/{batch_id}{more}"
+
+
+def create_batch(part):
+    """Hand one batch over -> the provider's name for it. Refused, or no usable answer: LLMError."""
+    r = requests.post(BATCHES, headers=_anthropic_headers(), json={"requests": part}, timeout=120)
+    _check(r)
+    try:
+        batch_id = r.json().get("id")
+    except (ValueError, AttributeError):
+        batch_id = None
+    _batch_address(batch_id)
+    return batch_id
+
+
+def batch_ended(batch_id):
+    """Ask how a batch is doing -> True once every request in it has an outcome."""
+    r = requests.get(_batch_address(batch_id), headers=_anthropic_headers(), timeout=30)
+    _check(r)
+    return r.json().get("processing_status") == "ended"
+
+
+def cancel_batch(batch_id):
+    """Tell a batch to stop. It ends a little later, keeping the answers it already has."""
+    _check(requests.post(_batch_address(batch_id, "/cancel"), headers=_anthropic_headers(), timeout=30))
+
+
+def batch_results(batch_id):
+    """The results of a batch that has ended -> {our name for the request: its result}. A line that isn't a
+    result is skipped: that request then has no answer, and is read the normal way."""
+    r = requests.get(_batch_address(batch_id, "/results"), headers=_anthropic_headers(), timeout=120, stream=True)
+    _check(r)
+    results = {}
+    for line in r.iter_lines():
+        try:
+            one = json.loads(line) if line and line.strip() else None
+        except ValueError:
+            continue
+        if isinstance(one, dict) and isinstance(one.get("custom_id"), str) and isinstance(one.get("result"), dict):
+            results[one["custom_id"]] = one["result"]
+    return results
+
+
+def _no_answer(result):
+    """Why a request in a batch has no reply, in a few plain words, for the report."""
+    kind = str(result.get("type") or "no result")[:30]
+    if kind == "errored":
+        error = result.get("error")
+        error = error.get("error", error) if isinstance(error, dict) else {}
+        if isinstance(error, dict) and (error.get("type") or error.get("message")):
+            return f"refused: {error.get('type') or ''} {str(error.get('message') or '')[:120]}".strip()
+        return "refused"
+    return {"canceled": "stopped before the AI got to it", "expired": "the AI never got to it"}.get(kind, kind)
+
+
+def run_batch(entries, wait_minutes=None):
+    """Send many request_body()s as one batch and wait for the answers. `entries` is a list of (name, body);
+    a name is 1 to 64 letters, digits, "-" or "_", and no two the same.
+    Gives back (answers, info):
+      answers  {name: the text of the reply}, only for requests the AI answered. Their tokens have been added
+               to tokens_used as batch tokens (half price). The text still has to go through parse_reply().
+      info     {"sent": how many requests were handed over, "seconds": how long it took,
+                "gave_up": True if the wait ran out and the batch was told to stop,
+                "no_answer": {name: why}, for every request without a reply}
+    Raises (LLMError, or whatever the connection raised) only if nothing could be handed over at all; then
+    nothing was sent. After that, trouble is never raised: a request simply has no answer, and the caller reads
+    that site with a normal request. requests_made is not touched: the caller counts each request it hands over."""
+    wait = batch_wait_minutes() if wait_minutes is None else wait_minutes
+    clock = _clock
+    started = clock()
+    ids, sent = [], 0
+    for part in _batch_parts(entries):
+        try:
+            ids.append(create_batch(part))
+            sent += len(part)
+        except Exception:  # noqa: BLE001
+            if not ids:
+                raise
+            break  # (only ever with more than one batch) the rest have no answer
+    running, give_up_at, stop_at = list(ids), started + wait * 60, None
+    while running:
+        time.sleep(BATCH_CHECK_SECONDS)
+        still = []
+        for batch_id in running:
+            try:
+                if not batch_ended(batch_id):
+                    still.append(batch_id)
+            except Exception:  # noqa: BLE001  couldn't ask just now: ask again next time
+                still.append(batch_id)
+        running = still
+        now = clock()
+        if running and stop_at is None and now >= give_up_at:
+            for batch_id in running:
+                try:
+                    cancel_batch(batch_id)
+                except Exception:  # noqa: BLE001  it may have ended this very moment: the next check says
+                    pass
+            stop_at = now + BATCH_STOP_SECONDS
+        elif running and stop_at is not None and now >= stop_at:
+            break  # still not ended: its sites are read the normal way
+    answers, no_answer = {}, {}
+    for batch_id in ids:
+        if batch_id in running:
+            continue
+        results = {}
+        for _ in range(2):  # the answers are paid for: if they can't be fetched, ask once more
+            try:
+                results = batch_results(batch_id)
+                break
+            except Exception:  # noqa: BLE001
+                pass
+        for name, result in results.items():
+            message = result.get("message")
+            if result.get("type") == "succeeded" and isinstance(message, dict) and isinstance(message.get("content"), list):
+                count_anthropic_reply(message, batch=True)
+                answers[name] = "".join(b.get("text", "") for b in message["content"] if isinstance(b, dict) and isinstance(b.get("text"), str))
+            else:
+                no_answer[name] = _no_answer(result)
+    for name, _ in entries:
+        if name not in answers and name not in no_answer:
+            no_answer[name] = "no answer in time" if stop_at is not None else "no result"
+    return answers, {"sent": sent, "seconds": int(clock() - started), "gave_up": stop_at is not None, "no_answer": no_answer}
 
 
 def _base_url():
