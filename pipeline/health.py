@@ -143,6 +143,109 @@ def budget_lines(report: dict) -> list[str]:
     return [line]
 
 
+# What the AI provider charges, in US dollars per million tokens: (input, output), by model name. List prices
+# from Anthropic's pricing page, read on 24 Dec 2026, for prompts of up to 100,000 tokens. The robot's
+# prompts are nowhere near that (scrape.py's MAX_CHARS caps a site's text at 14,000 characters). The model's
+# thinking is billed as output and is already inside the output figure. A model that isn't listed here gets
+# "price not known", never a guess.
+LIST_PRICES = {"claude-haiku-5-5": (0.10, 0.50)}
+# The same page's discounts and surcharge, as a share of the prices above (read on 27 Dec 2026; true for the
+# model listed here). Input saved to the provider's cache for 5 minutes costs a quarter more, input read back
+# from the cache a tenth, and everything bought through a batch half. They multiply: a cache read in a batch
+# costs a twentieth.
+CACHE_WRITE, CACHE_READ, BATCH = 1.25, 0.10, 0.50
+INPUT_KINDS = ("input", "cache_write", "cache_read")   # llm.tokens_used: the three prices of what we send
+
+
+def _tokens(used: dict, kind: str) -> int:
+    """How many tokens of one kind a record holds, the ones bought through a batch included. A record from
+    before caching and batches has only "input", "output" and "thinking": the rest count as none."""
+    return int(used.get(kind) or 0) + int(used.get("batch_" + kind) or 0)
+
+
+def dollars(used: dict, per_in: float, per_out: float) -> float:
+    """One record of tokens in dollars, each kind at its own price."""
+    def at_full_price(prefix):
+        tin = (int(used.get(prefix + "input") or 0) + int(used.get(prefix + "cache_write") or 0) * CACHE_WRITE
+               + int(used.get(prefix + "cache_read") or 0) * CACHE_READ)
+        return tin * per_in + int(used.get(prefix + "output") or 0) * per_out
+    return (at_full_price("") + at_full_price("batch_") * BATCH) / 1_000_000
+
+
+def cost_words(by_model: dict) -> str:
+    """{model: {"input": tokens, "output": tokens, ...}} in dollars at list price: "about $0.15", "under 1 cent",
+    or "price not known for <model>" (both, when only some of the models have a known price)."""
+    total, priced, not_known = 0.0, False, []
+    for model, used in by_model.items():
+        if model in LIST_PRICES:
+            total += dollars(used, *LIST_PRICES[model])
+            priced = True
+        else:
+            not_known.append(f"price not known for {model}")
+    known = ["under 1 cent" if total < 0.01 else f"about ${total:,.2f}"] if priced else []
+    return " and ".join(known + not_known)
+
+
+def run_cost_lines(report: dict) -> list[str]:
+    """What this run's AI calls used, in tokens and dollars. Nothing for a report from before tokens were
+    written into it, or a run in which none were counted."""
+    t = report.get("ai_tokens")
+    try:
+        int(t["input"]), int(t["output"])  # a record without these two isn't one
+        tin, out, thinking = sum(_tokens(t, k) for k in INPUT_KINDS), _tokens(t, "output"), _tokens(t, "thinking")
+        if tin + out <= 0:
+            return []
+        saved, read = _tokens(t, "cache_write"), _tokens(t, "cache_read")
+        batch = sum(int(t.get("batch_" + k) or 0) for k in INPUT_KINDS + ("output",))
+        return [f"- **AI use this run:** {tin:,} tokens in"
+                + (f" ({read:,} of them read from the cache at a tenth of the price, {saved:,} saved to it)" if saved + read > 0 else "")
+                + f", {out:,} out" + (f" ({thinking:,} of that thinking)" if thinking > 0 else "")
+                + f" · {cost_words({str(t['model']): t})}"
+                + (f" ({batch:,} of the tokens bought as a batch, at half price)" if batch > 0 else "")]
+    except (TypeError, KeyError, ValueError, AttributeError):
+        return []
+
+
+def batch_lines(report: dict) -> list[str]:
+    """How the run's AI reads went when they were sent together as a batch (LLM_BATCH=1; the report's
+    "ai_batch"): how many the batch answered, how long it took, and how many had to be asked again one at a
+    time. Nothing for a run without a batch."""
+    b = report.get("ai_batch")
+    try:
+        if b.get("not_sent"):
+            return [f"- **AI reads by batch:** ⚠️ the batch couldn't be sent today ({str(b['not_sent'])[:200]}), so all "
+                    f"{int(b['sites']):,} sites were read one at a time, at the full price"]
+        minutes, seconds = divmod(int(b["seconds"]), 60)
+        line = (f"- **AI reads by batch (half price):** {int(b['answered']):,} of {int(b['sent']):,} answered in "
+                + (f"{minutes} min {seconds} s" if minutes else f"{seconds} s"))
+        if b.get("gave_up"):
+            line += " · ⚠️ the wait ran out, so the batch was stopped"
+        if int(b["fell_back"]) > 0:
+            line += f" · {int(b['fell_back']):,} had no usable answer and were asked again one at a time, at the full price"
+        if b.get("left"):
+            line += " · ⚠️ the batch had not ended when the robot stopped waiting: what it used is not in today's cost, and is added on a later run once it is known"
+        return [line]
+    except (TypeError, KeyError, ValueError, AttributeError):
+        return []
+
+
+def month_cost_lines(ai_month: dict | None, by_model: dict | None) -> list[str]:
+    """What the month's AI calls have cost so far, all cities together (by_model: the report's
+    "ai_month_tokens"). Calls made before tokens were recorded (only in the month this went live) aren't in
+    it, and the line says so. Nothing for an older report."""
+    try:
+        tokens = {m: t for m, t in by_model.items() if sum(_tokens(t, k) for k in INPUT_KINDS + ("output",)) > 0}
+        # every recorded call, also those that used nothing (a request the provider turned away isn't billed)
+        calls, used = sum(int(t["calls"]) for t in by_model.values()), int(ai_month["used"])
+        if not tokens:
+            return []
+        which = (f"for {calls:,} calls (list price)" if calls >= used else
+                 f"for {calls:,} of the month's {used:,} calls (the earlier ones were made before costs were recorded)")
+        return [f"- **AI cost this month, all cities:** {cost_words(tokens)} {which}"]
+    except (TypeError, KeyError, ValueError, AttributeError):
+        return []
+
+
 def summary(city: cities.City) -> list[str]:
     lines: list[str] = []
     report = json.loads(city.report.read_text()) if city.report.exists() else {}
@@ -157,6 +260,8 @@ def summary(city: cities.City) -> list[str]:
     lines.append(f"- **Published:** {len(data['deals'])} deals at {len(data['restaurants'])} locations")
     lines.append(f"- **Websites read:** {ok} of {total} ({ok * 100 // total}%)")
     lines.append(f"- **AI calls this run:** {report.get('ai_calls', 0)}" + (f" · ⚠️ stopped: {report['ai_stopped']}" if report.get("ai_stopped") else ""))
+    lines += run_cost_lines(report)
+    lines += batch_lines(report)
     # Per-site outcomes (pipeline/site_state.py). Older reports don't have them.
     oc = report.get("outcome_counts") or {}
     if oc:
@@ -200,16 +305,17 @@ def summary(city: cities.City) -> list[str]:
             pass
     # Cities run one after another, so an earlier city's report was written before the later ones made their
     # calls. "All cities" is the newest (highest) figure among the reports of this same run.
-    newest = report.get("ai_month")
+    newest, newest_tokens = report.get("ai_month"), report.get("ai_month_tokens")
     for other in cities.all_cities():
         try:
             theirs = json.loads(other.report.read_text())
             if (theirs["date"] == report["date"] and theirs["ai_month"]["month"] == newest["month"]
                     and theirs["ai_month"]["used"] > newest["used"]):
-                newest = theirs["ai_month"]
+                newest, newest_tokens = theirs["ai_month"], theirs.get("ai_month_tokens")
         except (OSError, ValueError, KeyError, TypeError):  # no report yet, or one from before the budget was written in
             pass
     lines += budget_lines({**report, "ai_month": newest} if newest else report)
+    lines += month_cost_lines(newest, newest_tokens)  # from the same newest report as the budget line above
 
     # Biggest losses: unreadable sites ranked by how many of the city's locations they cover
     failing = sorted(((v.get("locations", 0), k, v.get("status")) for k, v in sites.items()
